@@ -1,18 +1,127 @@
 services:
-  postgres:
-    image: postgres:16
-    container_name: video_classifier_postgres
+  # ========================================================================
+  # CITUS DISTRIBUTED DATABASE - 5 Node Cluster (1 Coordinator + 4 Workers)
+  # ========================================================================
+  # NOTE: Replaced single-node postgres with Citus cluster for distributed training
+  # If you need the old single-node postgres, uncomment at bottom of file
+  
+  postgres_coordinator:
+    image: citusdata/citus:12.1
+    container_name: citus_coordinator
+    hostname: postgres_coordinator
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      PGPASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - pgdata:/var/lib/postgresql/data
-      - ./docker/init-db:/docker-entrypoint-initdb.d
+      - pgdata_coordinator:/var/lib/postgresql/data
+      - ./docker/init-db/00-citus-init.sql:/docker-entrypoint-initdb.d/00-citus-init.sql
+      - ./docker/init-db/01-init-distributed.sql:/docker-entrypoint-initdb.d/01-init-distributed.sql
+      - ./docker/init-db/02-horizontal-fragmentation.sql:/docker-entrypoint-initdb.d/02-horizontal-fragmentation.sql
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+    depends_on:
+      - postgres_worker_1
+      - postgres_worker_2
+      - postgres_worker_3
+      - postgres_worker_4
+
+  postgres_worker_1:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_1
+    hostname: postgres_worker_1
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_1:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+
+  postgres_worker_2:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_2
+    hostname: postgres_worker_2
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_2:/var/lib/postgresql/data
+    ports:
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+
+  postgres_worker_3:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_3
+    hostname: postgres_worker_3
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_3:/var/lib/postgresql/data
+    ports:
+      - "5435:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+
+  postgres_worker_4:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_4
+    hostname: postgres_worker_4
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_4:/var/lib/postgresql/data
+    ports:
+      - "5436:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -164,7 +273,7 @@ services:
       retries: 3
       start_period: 10s
     depends_on:
-      postgres:
+      postgres_coordinator:
         condition: service_healthy
       minio:
         condition: service_healthy
@@ -195,6 +304,11 @@ services:
       - AIRFLOW__WEBSERVER__WEB_SERVER_PORT=8080
       - AIRFLOW__WEBSERVER__WORKERS=2
       - AIRFLOW__WEBSERVER__WORKER_REFRESH_INTERVAL=30
+      # Hugging Face / Torch cache persistence
+      - HF_HOME=/home/airflow/.cache/huggingface
+      - HUGGINGFACE_HUB_CACHE=/home/airflow/.cache/huggingface/hub
+      - TRANSFORMERS_CACHE=/home/airflow/.cache/huggingface/transformers
+      - TORCH_HOME=/home/airflow/.cache/torch
       # App environment
       - APP_BASE_DIR=/opt/airflow
       - MODEL_MODE=${MODEL_MODE}
@@ -218,6 +332,15 @@ services:
       - SPARK_MASTER=local[*]
       - SPARK_DRIVER_MEMORY=${SPARK_DRIVER_MEMORY:-4g}
       - SPARK_EXECUTOR_MEMORY=${SPARK_EXECUTOR_MEMORY:-4g}
+      # Ray precompute configuration
+      - USE_RAY_DATA_PRECOMPUTE=${USE_RAY_DATA_PRECOMPUTE:-true}
+      - RAY_PRECOMPUTE_MIN_SAMPLES=${RAY_PRECOMPUTE_MIN_SAMPLES:-32}
+      - RAY_PRECOMPUTE_WORKERS=${RAY_PRECOMPUTE_WORKERS:-4}
+      - RAY_PRECOMPUTE_BATCH_SIZE=${RAY_PRECOMPUTE_BATCH_SIZE:-32}
+      # Ray Train end-to-end streaming pipeline
+      - USE_RAY_TRAIN_PIPELINE=${USE_RAY_TRAIN_PIPELINE:-false}
+      - RAY_TRAIN_NUM_WORKERS=${RAY_TRAIN_NUM_WORKERS:-4}
+      - RAY_STREAM_BATCH_SIZE=${RAY_STREAM_BATCH_SIZE:-16}
     volumes:
       # DAGs and common code
       - ./backend/airflow/dags:/opt/airflow/dags:ro
@@ -226,8 +349,9 @@ services:
       - ./config:/opt/airflow/config:ro
       - ./data:/opt/airflow/data
       - airflow-logs:/opt/airflow/logs
+      - airflow-cache:/home/airflow/.cache
     ports:
-      - "8080:8080"
+      - "8081:8080"
     healthcheck:
       test: ["CMD-SHELL", "curl --fail http://localhost:8080/health || exit 1"]
       interval: 30s
@@ -235,7 +359,7 @@ services:
       retries: 5
       start_period: 90s
     depends_on:
-      postgres:
+      postgres_coordinator:
         condition: service_healthy
       minio:
         condition: service_healthy
@@ -256,8 +380,13 @@ services:
       - video_classifier_network
 
 volumes:
-  pgdata:
+  pgdata_coordinator:
+  pgdata_worker_1:
+  pgdata_worker_2:
+  pgdata_worker_3:
+  pgdata_worker_4:
   minio-data:
+  airflow-cache:
   airflow-logs:
   zookeeper-data:
   zookeeper-logs:

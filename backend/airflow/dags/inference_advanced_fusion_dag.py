@@ -6,7 +6,7 @@ Replaces legacy 4-model inference for better speed and accuracy.
 
 Workflow:
     1. Load fusion models (text encoder + image encoder + fusion model)
-    2. Scan PostgreSQL for videos with status='pending_inference'
+    2. Scan PostgreSQL for videos with status='pending'
     3. Process batch of videos (lock, predict, save to DB, update status to 'classified')
 
 Expected performance:
@@ -104,7 +104,7 @@ def process_inference_batch(**context):
     Process a batch of inference tasks from PostgreSQL.
     
     For each video:
-        1. Scan DB for videos with status='pending_inference'
+        1. Scan DB for videos with status='pending'
         2. Lock videos (update to 'processing')
         3. Run prediction with fusion model
         4. Save prediction to database
@@ -122,15 +122,15 @@ def process_inference_batch(**context):
     logger.info(f"Processing inference batch (mode={mode}, batch_size={batch_size})")
     
     # =========================================================================
-    # Collect tasks from PostgreSQL (videos with status='pending_inference')
+    # Collect tasks from PostgreSQL (videos with status='pending')
     # =========================================================================
-    logger.info(f"Scanning PostgreSQL for videos with status='pending_inference'...")
+    logger.info(f"Scanning PostgreSQL for videos with status='pending'...")
     
-    # Debug: Check videos with pending_inference status
-    debug_query = "SELECT COUNT(*) as count FROM videos WHERE status_preprocess = 'pending_inference'"
+    # Debug: Check videos with pending status
+    debug_query = "SELECT COUNT(*) as count FROM videos WHERE status_preprocess = 'pending_to_inference'"
     debug_result = db.execute(debug_query, fetch=True)
     if debug_result:
-        logger.info(f"Debug: Found {debug_result[0].get('count', 0)} videos with status='pending_inference' in videos table")
+        logger.info(f"Debug: Found {debug_result[0].get('count', 0)} videos with status='pending' in videos table")
     
     # Debug: Check inference samples
     debug_samples_query = "SELECT COUNT(*) as count FROM training_samples_v2 WHERE split = 'inference'"
@@ -138,12 +138,12 @@ def process_inference_batch(**context):
     if debug_samples_result:
         logger.info(f"Debug: Found {debug_samples_result[0].get('count', 0)} inference samples in training_samples_v2")
     
-    videos = db.get_videos_pending_inference(limit=batch_size)
+    videos = db.get_videos_pending(limit=batch_size)
     
     if not videos:
-        logger.warning("No videos pending inference found by get_videos_pending_inference()")
+        logger.warning("No videos pending inference found by get_videos_pending()")
         logger.info("This could mean:")
-        logger.info("  1. Videos don't have status='pending_inference'")
+        logger.info("  1. Videos don't have status='pending'")
         logger.info("  2. Videos don't have inference samples in training_samples_v2")
         logger.info("  3. Preprocessing hasn't completed yet")
         return {'processed': 0, 'failed': 0, 'mode': mode}
@@ -162,7 +162,7 @@ def process_inference_batch(**context):
             continue
         
         try:
-            db.update_video_status(video_id, 'processing')
+            db.update_video_status(video_id, 'processing_inference')
             video_ids.append(video_id)
             tasks.append({
                 'video_id': video_id,
@@ -327,7 +327,7 @@ def process_inference_batch(**context):
     # =========================================================================
     remaining_query = """
         SELECT COUNT(*) as count FROM videos 
-        WHERE status_preprocess = 'pending_inference'
+        WHERE status_preprocess = 'pending'
     """
     try:
         result = db.execute(remaining_query, fetch=True)

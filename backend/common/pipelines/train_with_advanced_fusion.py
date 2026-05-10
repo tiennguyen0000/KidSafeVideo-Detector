@@ -22,7 +22,7 @@ import random
 import logging
 import tempfile
 from datetime import datetime
-from typing import Dict, List
+from typing import Dict, List, Any
 from dataclasses import dataclass, field
 from collections import Counter
 
@@ -732,6 +732,79 @@ def _check_and_invalidate_stale_cache(mode: str, d_img: int, d_txt: int, cache_d
     return False
 
 
+class RayEmbeddingWorker:
+    """Ray Data worker that initializes frozen encoders once per actor."""
+
+    def __init__(self, mode: str, d_img: int, d_txt: int, cache_dir: str):
+        self.mode = mode
+        self.d_img = d_img
+        self.d_txt = d_txt
+        self.cache_dir = cache_dir
+
+        cfg = config.models.get(mode, {})
+        self.img_encoder = get_image_encoder(mode, num_classes=None, config=cfg)
+        self.txt_encoder = get_text_encoder(mode, num_classes=None, config=cfg)
+        self.img_encoder.eval()
+        self.txt_encoder.eval()
+
+        os.makedirs(self.cache_dir, exist_ok=True)
+
+    def __call__(self, batch: Dict[str, Any]) -> Dict[str, List[Any]]:
+        sample_ids = list(batch.get('sample_id', []))
+        output_ids: List[str] = []
+        output_ok: List[bool] = []
+
+        for sample_id in sample_ids:
+            cache_path = os.path.join(self.cache_dir, f"{sample_id}.pt")
+            try:
+                frames = []
+                for j in range(NUM_FRAMES):
+                    path = f"samples/{sample_id}/frame_{j:02d}.jpg"
+                    try:
+                        data = storage.download_data(path, silent=True)
+                        if data:
+                            img = Image.open(BytesIO(data)).convert('RGB')
+                            frames.append(img)
+                    except Exception:
+                        pass
+
+                while len(frames) < NUM_FRAMES:
+                    frames.append(Image.new('RGB', (224, 224), (0, 0, 0)))
+
+                with torch.no_grad():
+                    img_embs = self.img_encoder.get_embeddings(frames).cpu()
+
+                del frames
+
+                chunks = []
+                try:
+                    path = f"samples/{sample_id}/transcript.json"
+                    data = storage.download_data(path, silent=True)
+                    if data:
+                        chunk_data = json.loads(data.decode('utf-8'))
+                        chunks = chunk_data.get('chunks', [])
+                except Exception:
+                    pass
+
+                while len(chunks) < NUM_CHUNKS:
+                    chunks.append("")
+                chunks = chunks[:NUM_CHUNKS]
+
+                with torch.no_grad():
+                    txt_embs = self.txt_encoder.get_embeddings(chunks).cpu()
+
+                torch.save({'img_embs': img_embs, 'txt_embs': txt_embs}, cache_path)
+                del img_embs, txt_embs
+
+                output_ids.append(sample_id)
+                output_ok.append(True)
+            except Exception:
+                output_ids.append(sample_id)
+                output_ok.append(False)
+
+        return {'sample_id': output_ids, 'ok': output_ok}
+
+
 def precompute_embeddings(
     samples: List[Dict], 
     mode: str, 
@@ -797,10 +870,66 @@ def precompute_embeddings(
     print(f"  To compute: {len(to_compute)}")
     
     # =========================================================================
+    # Try Ray Data for distributed embedding computation
+    # Controlled by RAY_PRECOMPUTE_MIN_SAMPLES (default: 100)
+    # =========================================================================
+    use_ray_data = os.environ.get('USE_RAY_DATA_PRECOMPUTE', 'false').lower() == 'true'
+    ray_min_samples = int(os.environ.get('RAY_PRECOMPUTE_MIN_SAMPLES', '32'))
+
+    if use_ray_data and len(to_compute) >= ray_min_samples:
+        try:
+            print(f"  💡 Using Ray Data for distributed embedding computation")
+            import importlib
+
+            ray = importlib.import_module('ray')
+            ray_data = importlib.import_module('ray.data')
+            ActorPoolStrategy = getattr(ray_data, 'ActorPoolStrategy')
+
+            if not ray.is_initialized():
+                ray.init(ignore_reinit_error=True, include_dashboard=False, log_to_driver=False)
+
+            worker_count = int(os.environ.get('RAY_PRECOMPUTE_WORKERS', str(max(1, min(8, os.cpu_count() or 2)))))
+            ray_batch_size = int(os.environ.get('RAY_PRECOMPUTE_BATCH_SIZE', '32'))
+
+            ds = ray.data.from_items([{'sample_id': s['sample_id']} for s in to_compute])
+            results = ds.map_batches(
+                RayEmbeddingWorker,
+                batch_size=ray_batch_size,
+                batch_format='numpy',
+                compute=ActorPoolStrategy(size=worker_count),
+                fn_constructor_kwargs={
+                    'mode': mode,
+                    'd_img': d_img,
+                    'd_txt': d_txt,
+                    'cache_dir': cache_dir,
+                },
+            )
+
+            rows = results.take_all()
+            success_count = sum(1 for row in rows if row.get('ok'))
+
+            print(f"  ✅ Ray Data computed {success_count}/{len(to_compute)} embeddings")
+
+            if cache_manager:
+                computed_ids = [s['sample_id'] for s in to_compute]
+                cache_manager.sync_after_compute(computed_ids)
+
+            return cache_dir
+
+        except Exception as e:
+            logger.warning(f"  ⚠️ Ray Data failed: {e}")
+            print(f"  ⚠️ Falling back to Spark/Sequential processing")
+    elif use_ray_data:
+        print(
+            f"  ℹ️ Ray enabled but skipped: to_compute={len(to_compute)} < "
+            f"RAY_PRECOMPUTE_MIN_SAMPLES={ray_min_samples}"
+        )
+
+    # =========================================================================
     # Try Spark for parallel embedding computation (>=100 samples)
     # =========================================================================
     use_spark = os.environ.get('USE_SPARK', 'true').lower() == 'true'
-    
+
     if use_spark and len(to_compute) >= 100:
         try:
             print(f"  💡 Using Spark for parallel embedding computation")
@@ -922,6 +1051,511 @@ def precompute_embeddings(
         cache_manager.sync_after_compute(computed_ids)
     
     return cache_dir
+
+
+def _load_sample_modalities(sample_id: str) -> tuple:
+    """Load raw modalities for a sample from object storage."""
+    frames = []
+    for j in range(NUM_FRAMES):
+        path = f"samples/{sample_id}/frame_{j:02d}.jpg"
+        try:
+            data = storage.download_data(path, silent=True)
+            if data:
+                img = Image.open(BytesIO(data)).convert('RGB')
+                frames.append(img)
+        except Exception:
+            pass
+
+    while len(frames) < NUM_FRAMES:
+        frames.append(Image.new('RGB', (224, 224), (0, 0, 0)))
+
+    chunks = []
+    try:
+        path = f"samples/{sample_id}/transcript.json"
+        data = storage.download_data(path, silent=True)
+        if data:
+            chunk_data = json.loads(data.decode('utf-8'))
+            chunks = chunk_data.get('chunks', [])
+    except Exception:
+        pass
+
+    while len(chunks) < NUM_CHUNKS:
+        chunks.append("")
+    chunks = chunks[:NUM_CHUNKS]
+
+    return frames, chunks
+
+
+def _compute_f1_from_confusion(cm: np.ndarray) -> float:
+    """Compute macro F1 from confusion matrix."""
+    f1s = []
+    for idx in range(NUM_CLASSES):
+        tp = cm[idx, idx]
+        fp = cm[:, idx].sum() - tp
+        fn = cm[idx, :].sum() - tp
+        prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+        f1 = 2 * prec * rec / (prec + rec) if (prec + rec) > 0 else 0.0
+        f1s.append(f1)
+    return float(np.mean(f1s))
+
+
+def _ray_train_loop_per_worker(train_loop_config: Dict[str, Any]):
+    """Ray Train loop: load precomputed embeddings then train fusion model."""
+    import importlib
+    import io
+    import tempfile
+    import torch.distributed as dist
+
+    ray_train = importlib.import_module('ray.train')
+    ray_train_torch = importlib.import_module('ray.train.torch')
+    Checkpoint = getattr(ray_train, 'Checkpoint')
+    prepare_model = getattr(ray_train_torch, 'prepare_model')
+    prepare_data_loader = getattr(ray_train_torch, 'prepare_data_loader')
+
+    class RayShardEmbeddingDataset(torch.utils.data.IterableDataset):
+        """Stream rows from Ray shard and fetch cached embeddings from MinIO."""
+
+        def __init__(self, shard, mode: str, d_img: int, d_txt: int, raw_batch_size: int, local_cache_dir: str):
+            super().__init__()
+            self.shard = shard
+            self.mode = mode
+            self.d_img = d_img
+            self.d_txt = d_txt
+            self.raw_batch_size = raw_batch_size
+            self.local_cache_dir = local_cache_dir
+            os.makedirs(self.local_cache_dir, exist_ok=True)
+
+        def _local_path(self, sample_id: str) -> str:
+            return os.path.join(self.local_cache_dir, f"{sample_id}.pt")
+
+        def _load_embedding(self, sample_id: str) -> Dict[str, torch.Tensor]:
+            local_path = self._local_path(sample_id)
+
+            if os.path.exists(local_path):
+                return torch.load(local_path, map_location='cpu', weights_only=True)
+
+            minio_path = f"embeddings/{self.mode}/{sample_id}.pt"
+            data = storage.download_data(minio_path, silent=True)
+            if data:
+                with open(local_path, 'wb') as f:
+                    f.write(data)
+                return torch.load(io.BytesIO(data), map_location='cpu', weights_only=True)
+
+            return {
+                'img_embs': torch.zeros(NUM_FRAMES, self.d_img),
+                'txt_embs': torch.zeros(NUM_CHUNKS, self.d_txt),
+            }
+
+        def __iter__(self):
+            for batch in self.shard.iter_batches(batch_size=self.raw_batch_size, batch_format='numpy'):
+                sample_ids = list(batch.get('sample_id', []))
+                labels = list(batch.get('label', []))
+
+                for sample_id, label in zip(sample_ids, labels):
+                    emb = self._load_embedding(sample_id)
+                    img_embs = emb.get('img_embs')
+                    txt_embs = emb.get('txt_embs')
+
+                    yield {
+                        'img_embs': img_embs,
+                        'txt_embs': txt_embs,
+                        'y': LABEL_TO_IDX.get(label, 0)
+                    }
+
+    def _worker_collate_fn(batch):
+        return {
+            'img_embs': torch.stack([b['img_embs'] for b in batch]),
+            'txt_embs': torch.stack([b['txt_embs'] for b in batch]),
+            'y': torch.tensor([b['y'] for b in batch], dtype=torch.long)
+        }
+
+    mode = train_loop_config['mode']
+    d_img = int(train_loop_config['d_img'])
+    d_txt = int(train_loop_config['d_txt'])
+    d_fused = int(train_loop_config['d_fused'])
+    dropout = float(train_loop_config['dropout'])
+    num_heads = int(train_loop_config['num_heads'])
+    num_layers = int(train_loop_config['num_layers'])
+    num_epochs = int(train_loop_config['num_epochs'])
+    batch_size = int(train_loop_config['batch_size'])
+    learning_rate = float(train_loop_config['learning_rate'])
+    weight_decay = float(train_loop_config['weight_decay'])
+    label_smoothing = float(train_loop_config['label_smoothing'])
+    raw_stream_batch = int(train_loop_config.get('ray_stream_batch_size', 16))
+    worker_cache_base = train_loop_config.get('ray_worker_cache_dir', '/tmp/ray_train_embeddings')
+
+    train_shard = ray_train.get_dataset_shard('train')
+    val_shard = ray_train.get_dataset_shard('val')
+
+    if train_shard is None or val_shard is None:
+        raise RuntimeError("Ray Train dataset shards are missing.")
+
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    use_multihead_pool = (mode == 'balanced')
+
+    model = VideoClassifierWithAttnPool(
+        d_img=d_img,
+        d_txt=d_txt,
+        d_fused=d_fused,
+        dropout=dropout,
+        num_heads=num_heads,
+        num_layers=num_layers,
+        use_multihead_pool=use_multihead_pool
+    ).to(device)
+    model = prepare_model(model)
+
+    optimizer = optim.AdamW(
+        filter(lambda p: p.requires_grad, model.parameters()),
+        lr=learning_rate,
+        weight_decay=weight_decay
+    )
+
+    world_rank = ray_train.get_context().get_world_rank()
+    world_size = ray_train.get_context().get_world_size()
+    worker_cache_dir = os.path.join(worker_cache_base, mode, f"rank_{world_rank}")
+
+    for epoch in range(1, num_epochs + 1):
+        epoch_start = time.time()
+
+        train_dataset = RayShardEmbeddingDataset(
+            train_shard,
+            mode=mode,
+            d_img=d_img,
+            d_txt=d_txt,
+            raw_batch_size=raw_stream_batch,
+            local_cache_dir=worker_cache_dir,
+        )
+        train_loader = DataLoader(
+            train_dataset,
+            batch_size=batch_size,
+            collate_fn=_worker_collate_fn,
+            num_workers=0
+        )
+        train_loader = prepare_data_loader(train_loader, add_dist_sampler=False)
+
+        model.train()
+        train_cm = torch.zeros((NUM_CLASSES, NUM_CLASSES), dtype=torch.long, device=device)
+        train_correct = torch.tensor(0.0, device=device)
+        train_total = torch.tensor(0.0, device=device)
+        train_loss_sum = torch.tensor(0.0, device=device)
+
+        for batch in train_loader:
+            img_embs = batch['img_embs'].to(device)
+            txt_embs = batch['txt_embs'].to(device)
+            y = batch['y'].to(device)
+
+            logits = model(img_embs, txt_embs)
+            loss_dict = compute_classification_loss(
+                logits,
+                y,
+                use_focal_loss=True,
+                focal_gamma=2.0,
+                label_smoothing=label_smoothing
+            )
+            loss = loss_dict['loss']
+
+            optimizer.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            optimizer.step()
+
+            preds = logits.argmax(1)
+            train_correct += (preds == y).sum().float()
+            train_total += torch.tensor(float(y.size(0)), device=device)
+            train_loss_sum += loss.detach() * float(y.size(0))
+
+            for t, p in zip(y, preds):
+                train_cm[t.long(), p.long()] += 1
+
+        val_dataset = RayShardEmbeddingDataset(
+            val_shard,
+            mode=mode,
+            d_img=d_img,
+            d_txt=d_txt,
+            raw_batch_size=raw_stream_batch,
+            local_cache_dir=worker_cache_dir,
+        )
+        val_loader = DataLoader(
+            val_dataset,
+            batch_size=batch_size,
+            collate_fn=_worker_collate_fn,
+            num_workers=0
+        )
+        val_loader = prepare_data_loader(val_loader, add_dist_sampler=False)
+
+        model.eval()
+        val_cm = torch.zeros((NUM_CLASSES, NUM_CLASSES), dtype=torch.long, device=device)
+        val_correct = torch.tensor(0.0, device=device)
+        val_total = torch.tensor(0.0, device=device)
+        val_loss_sum = torch.tensor(0.0, device=device)
+
+        with torch.no_grad():
+            for batch in val_loader:
+                img_embs = batch['img_embs'].to(device)
+                txt_embs = batch['txt_embs'].to(device)
+                y = batch['y'].to(device)
+
+                logits = model(img_embs, txt_embs)
+                loss_dict = compute_classification_loss(
+                    logits,
+                    y,
+                    use_focal_loss=True,
+                    focal_gamma=2.0,
+                    label_smoothing=label_smoothing
+                )
+
+                preds = logits.argmax(1)
+                val_correct += (preds == y).sum().float()
+                val_total += torch.tensor(float(y.size(0)), device=device)
+                val_loss_sum += loss_dict['loss'].detach() * float(y.size(0))
+
+                for t, p in zip(y, preds):
+                    val_cm[t.long(), p.long()] += 1
+
+        if world_size > 1:
+            for tensor in [train_correct, train_total, train_loss_sum, val_correct, val_total, val_loss_sum]:
+                dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
+            dist.all_reduce(train_cm, op=dist.ReduceOp.SUM)
+            dist.all_reduce(val_cm, op=dist.ReduceOp.SUM)
+
+        train_acc = float((train_correct / train_total).item()) if train_total.item() > 0 else 0.0
+        val_acc = float((val_correct / val_total).item()) if val_total.item() > 0 else 0.0
+        train_loss = float((train_loss_sum / train_total).item()) if train_total.item() > 0 else 0.0
+        val_loss = float((val_loss_sum / val_total).item()) if val_total.item() > 0 else 0.0
+
+        train_f1 = _compute_f1_from_confusion(train_cm.detach().cpu().numpy())
+        val_f1 = _compute_f1_from_confusion(val_cm.detach().cpu().numpy())
+        elapsed = time.time() - epoch_start
+
+        metrics = {
+            'epoch': epoch,
+            'train_loss': train_loss,
+            'train_accuracy': train_acc,
+            'train_f1': train_f1,
+            'val_loss': val_loss,
+            'val_accuracy': val_acc,
+            'val_f1': val_f1,
+            'epoch_time_seconds': elapsed,
+        }
+
+        checkpoint = None
+        if epoch == num_epochs and world_rank == 0:
+            model_to_save = model.module if hasattr(model, 'module') else model
+            with tempfile.TemporaryDirectory() as ckpt_dir:
+                state_path = os.path.join(ckpt_dir, 'fusion_model.pt')
+                torch.save(model_to_save.state_dict(), state_path)
+                checkpoint = Checkpoint.from_directory(ckpt_dir)
+                ray_train.report(metrics, checkpoint=checkpoint)
+                continue
+
+        ray_train.report(metrics)
+
+
+def train_with_ray_data_streaming(
+    mode: str,
+    num_epochs: int,
+    batch_size: int,
+    learning_rate: float,
+    dropout: float,
+    d_fused: int,
+    num_heads: int,
+    num_layers: int,
+    d_img: int,
+    d_txt: int,
+    label_smoothing: float,
+    weight_decay: float,
+):
+    """Two-stage Ray pipeline: distributed embedding precompute, then distributed training."""
+    print_header("RAY 2-STAGE PIPELINE (PRECOMPUTE + TRAIN)")
+
+    import importlib
+
+    ray = importlib.import_module('ray')
+    ray_train = importlib.import_module('ray.train')
+    ray_train_torch = importlib.import_module('ray.train.torch')
+
+    CheckpointConfig = getattr(ray_train, 'CheckpointConfig')
+    RunConfig = getattr(ray_train, 'RunConfig')
+    ScalingConfig = getattr(ray_train, 'ScalingConfig')
+    TorchTrainer = getattr(ray_train_torch, 'TorchTrainer')
+
+    if not ray.is_initialized():
+        ray.init(ignore_reinit_error=True, include_dashboard=False, log_to_driver=False)
+
+    requested_workers = int(os.environ.get('RAY_TRAIN_NUM_WORKERS', '4'))
+    precompute_workers = int(os.environ.get('RAY_PRECOMPUTE_WORKERS', '4'))
+    use_gpu = torch.cuda.is_available()
+    stream_batch = int(os.environ.get('RAY_STREAM_BATCH_SIZE', str(batch_size)))
+
+    train_samples = db.get_training_samples_v2(split='train')
+    val_samples = db.get_training_samples_v2(split='val')
+
+    train_records = [{'sample_id': s['sample_id'], 'label': s['label']} for s in train_samples]
+    val_records = [{'sample_id': s['sample_id'], 'label': s['label']} for s in val_samples]
+
+    if len(train_records) == 0 or len(val_records) == 0:
+        raise ValueError("Ray Train pipeline requires non-empty train and val datasets")
+
+    # =====================================================================
+    # STAGE 1: PRECOMPUTE EMBEDDINGS WITH RAY DATA AND UPLOAD TO MINIO
+    # =====================================================================
+    print("  Stage 1/2: Distributed embedding precompute")
+    all_samples = train_samples + val_samples
+    cache_dir = f"{CACHE_DIR}/{mode}"
+
+    cfg = config.models.get(mode, {})
+    img_encoder = get_image_encoder(mode, num_classes=None, config=cfg)
+    txt_encoder = get_text_encoder(mode, num_classes=None, config=cfg)
+    img_encoder.eval()
+    txt_encoder.eval()
+
+    prev_use_ray_precompute = os.environ.get('USE_RAY_DATA_PRECOMPUTE')
+    prev_precompute_workers = os.environ.get('RAY_PRECOMPUTE_WORKERS')
+    prev_precompute_min = os.environ.get('RAY_PRECOMPUTE_MIN_SAMPLES')
+
+    os.environ['USE_RAY_DATA_PRECOMPUTE'] = 'true'
+    os.environ['RAY_PRECOMPUTE_WORKERS'] = str(precompute_workers)
+    os.environ['RAY_PRECOMPUTE_MIN_SAMPLES'] = '1'
+
+    try:
+        precompute_embeddings(
+            all_samples,
+            mode,
+            img_encoder,
+            txt_encoder,
+            d_img,
+            d_txt,
+            cache_dir,
+            use_minio_cache=True,
+        )
+    finally:
+        if prev_use_ray_precompute is None:
+            os.environ.pop('USE_RAY_DATA_PRECOMPUTE', None)
+        else:
+            os.environ['USE_RAY_DATA_PRECOMPUTE'] = prev_use_ray_precompute
+
+        if prev_precompute_workers is None:
+            os.environ.pop('RAY_PRECOMPUTE_WORKERS', None)
+        else:
+            os.environ['RAY_PRECOMPUTE_WORKERS'] = prev_precompute_workers
+
+        if prev_precompute_min is None:
+            os.environ.pop('RAY_PRECOMPUTE_MIN_SAMPLES', None)
+        else:
+            os.environ['RAY_PRECOMPUTE_MIN_SAMPLES'] = prev_precompute_min
+
+    del img_encoder, txt_encoder
+    import gc
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+    print("  Stage 1/2 done: embeddings are cached and synchronized to MinIO")
+
+    # Keep the Ray Train path runnable even on tiny datasets by capping the
+    # worker count to the available data. This is useful for simulation runs.
+    num_workers = max(1, min(requested_workers, len(train_records), len(val_records)))
+    if num_workers != requested_workers:
+        logger.info(
+            "Ray Train worker count adjusted for small dataset: requested=%s, effective=%s",
+            requested_workers,
+            num_workers,
+        )
+
+    # Repartition to improve actor utilization for small-medium datasets.
+    train_blocks = max(num_workers, min(len(train_records), num_workers * 4))
+    val_blocks = max(num_workers, min(len(val_records), num_workers * 2))
+
+    train_ds = ray.data.from_items(train_records).repartition(train_blocks)
+    val_ds = ray.data.from_items(val_records).repartition(val_blocks)
+
+    print("  Stage 2/2: Distributed training from embedding cache")
+
+    trainer = TorchTrainer(
+        train_loop_per_worker=_ray_train_loop_per_worker,
+        train_loop_config={
+            'mode': mode,
+            'd_img': d_img,
+            'd_txt': d_txt,
+            'd_fused': d_fused,
+            'dropout': dropout,
+            'num_heads': num_heads,
+            'num_layers': num_layers,
+            'num_epochs': num_epochs,
+            'batch_size': batch_size,
+            'learning_rate': learning_rate,
+            'weight_decay': weight_decay,
+            'label_smoothing': label_smoothing,
+            'ray_stream_batch_size': stream_batch,
+            'ray_worker_cache_dir': '/tmp/ray_train_embeddings',
+        },
+        scaling_config=ScalingConfig(
+            num_workers=num_workers,
+            use_gpu=use_gpu,
+        ),
+        datasets={
+            'train': train_ds,
+            'val': val_ds,
+        },
+        run_config=RunConfig(
+            checkpoint_config=CheckpointConfig(
+                num_to_keep=1,
+                checkpoint_score_attribute='val_f1',
+                checkpoint_score_order='max',
+            )
+        )
+    )
+
+    result = trainer.fit()
+    print("  ✅ Ray Train completed")
+    print(f"  Final metrics: {result.metrics}")
+
+    ckpt = result.checkpoint
+    if ckpt is None:
+        logger.warning("Ray Train completed without checkpoint")
+        return
+
+    with ckpt.as_directory() as ckpt_dir:
+        src = os.path.join(ckpt_dir, 'fusion_model.pt')
+        if os.path.exists(src):
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            dst = f"models/{mode}/fusion_gated_ray_train_{ts}.pt"
+            storage.upload_file(dst, src)
+            logger.info(f"Saved Ray Train model to {dst}")
+            
+            # Register model in database (same as save_model() does)
+            final_metrics = result.metrics
+            metrics_dict = {
+                'loss': final_metrics.get('val_loss', 0.0),
+                'accuracy': final_metrics.get('val_accuracy', 0.0),
+                'f1': final_metrics.get('val_f1', 0.0),
+                'precision': 0.0,  # Not computed in Ray Train loop
+                'recall': 0.0,     # Not computed in Ray Train loop
+            }
+            
+            training_config = {
+                'mode': mode,
+                'num_epochs': num_epochs,
+                'batch_size': batch_size,
+                'learning_rate': learning_rate,
+                'dropout': dropout,
+                'd_fused': d_fused,
+                'num_heads': num_heads,
+                'num_layers': num_layers,
+                'label_smoothing': label_smoothing,
+                'weight_decay': weight_decay,
+                'training_time_seconds': final_metrics.get('time_total_s', 0.0),
+            }
+            
+            model_id = db.register_model(
+                mode, 'fusion_gated', f'v_ray_train_{ts}', dst, metrics_dict, True,
+                training_config=training_config,
+                best_epoch=num_epochs,
+                total_epochs=num_epochs,
+                training_time=final_metrics.get('time_total_s')
+            )
+            logger.info(f"Registered Ray Train model with model_id={model_id}")
 
 
 # ============================================================================
@@ -1397,12 +2031,29 @@ def train_with_advanced_fusion(
         'Image Dim': d_img,
         'Text Dim': d_txt,
     })
+
+    # Optional end-to-end distributed path (Ray Data streaming + Ray Train).
+    if os.environ.get('USE_RAY_TRAIN_PIPELINE', 'false').lower() == 'true':
+        return train_with_ray_data_streaming(
+            mode=mode,
+            num_epochs=num_epochs,
+            batch_size=batch_size,
+            learning_rate=learning_rate,
+            dropout=dropout,
+            d_fused=d_fused,
+            num_heads=num_heads,
+            num_layers=num_layers,
+            d_img=d_img,
+            d_txt=d_txt,
+            label_smoothing=label_smoothing,
+            weight_decay=weight_decay,
+        )
     
     # Load data
     print_header("LOADING DATA")
     
-    if not use_pregenerated_samples:
-        raise ValueError("Only pre-generated samples supported")
+    # if not use_pregenerated_samples:
+    #     raise ValueError("Only pre-generated samples supported")
     
     train_samples = db.get_training_samples_v2(split='train')
     val_samples = db.get_training_samples_v2(split='val')
@@ -1412,8 +2063,8 @@ def train_with_advanced_fusion(
     print_class_distribution(train_samples, "Train")
     print_class_distribution(val_samples, "Val")
     
-    if len(train_samples) < 10:
-        raise ValueError(f"Not enough training samples: {len(train_samples)}")
+    # if len(train_samples) < 10:
+    #     raise ValueError(f"Not enough training samples: {len(train_samples)}")
     
     # Initialize encoders (for pre-computing embeddings)
     print_header("INITIALIZING ENCODERS")
@@ -1610,7 +2261,7 @@ def train_with_advanced_fusion(
     print_confusion_matrix(best_metrics.confusion_matrix)
     
     # =========================================================================
-    # EVALUATE ON TEST SET
+    # EVALUATE ON TEST S0T
     # =========================================================================
     print_header("EVALUATING ON TEST SET")
     

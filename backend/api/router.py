@@ -290,11 +290,11 @@ async def run_inference_batch(request: InferenceBatchRequest):
                         
                         if samples:
                             # Video already preprocessed - just needs inference
-                            # Mark as pending_inference (ingestion DAG will trigger inference)
+                            # Mark as pending (ingestion DAG will trigger inference)
                             current_status = existing_video.get('status_preprocess', '')
-                            if current_status != 'pending_inference':
-                                db.update_video_status(video_url, 'pending_inference')
-                                logger.info(f"Marked preprocessed video as pending_inference: {video_url[:50]}...")
+                            if current_status != 'pending':
+                                db.update_video_status(video_url, 'pending')
+                                logger.info(f"Marked preprocessed video as pending: {video_url[:50]}...")
                             
                             need_inference.append(video)
                         else:
@@ -426,28 +426,28 @@ async def run_inference(request: InferenceRequest):
             
             if samples:
                 # Video has been preprocessed and has sample_id
-                # Check if status is already 'pending_inference' or should be set
+                # Check if status is already 'pending' or should be set
                 current_status = existing.get('status_preprocess', '')
-                if current_status != 'pending_inference':
-                    db.update_video_status(video_id, 'pending_inference')
-                    logger.info(f"Marked video as pending_inference: {video_id[:50]}...")
+                if current_status != 'pending':
+                    db.update_video_status(video_id, 'pending')
+                    logger.info(f"Marked video as pending: {video_id[:50]}...")
                 
                 return {
-                    "status": "pending_inference",
+                    "status": "pending",
                     "video_id": video_id_request,
                     "pipeline": request.pipeline,
                     "message": "Video is ready for inference. Processing will start soon..."
                 }
             
             # No sample found - video needs preprocessing
-            # Update status to pending_preprocessing (preprocessing DAG will pick it up)
+            # Update status to pending (preprocessing DAG will pick it up)
             current_status = existing.get('status_preprocess', '')
-            if current_status not in ['pending_preprocessing', 'processing']:
-                db.update_video_status(video_id, 'pending_preprocessing')
-                logger.info(f"Marked video as pending_preprocessing: {video_id[:50]}...")
+            if current_status not in ['pending', 'processing']:
+                db.update_video_status(video_id, 'pending')
+                logger.info(f"Marked video as pending: {video_id[:50]}...")
             
             return {
-                "status": "pending_preprocessing",
+                "status": "pending",
                 "video_id": video_id_request,
                 "pipeline": request.pipeline,
                 "message": "Video is queued for preprocessing. Processing will start soon..."
@@ -519,20 +519,20 @@ async def get_inference_result(video_id: str):
                 video_status = existing.get('status_preprocess', 'pending')
                 
                 # If status is 'classified' but no prediction found, try to wait a bit (race condition)
-                # Or return pending_inference to continue polling
+                # Or return pending to continue polling
                 if video_status == 'classified':
                     # Video marked as classified but no prediction found - could be race condition
                     # Try one more time with a small delay, or return pending to keep polling
                     logger.warning(f"Video {video_id_request} marked as classified but no prediction found - may be race condition")
                     return {
                         "video_id": video_id_request,
-                        "status": "pending_inference",
+                        "status": "pending",
                         "message": "Prediction may be in progress, please wait"
                     }
-                elif video_status == 'pending_inference':
+                elif video_status == 'pending':
                     return {
                         "video_id": video_id_request,
-                        "status": "pending_inference",
+                        "status": "pending",
                         "message": "Video is queued for inference"
                     }
                 elif video_status == 'processing':
@@ -541,10 +541,10 @@ async def get_inference_result(video_id: str):
                         "status": "processing",
                         "message": "Video is currently being processed"
                     }
-                elif video_status == 'pending_preprocessing':
+                elif video_status == 'pending':
                     return {
                         "video_id": video_id_request,
-                        "status": "pending_preprocessing",
+                        "status": "pending",
                         "message": "Video is queued for preprocessing"
                     }
                 else:

@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS fusion_config (
     UNIQUE(mode, class_name, is_active)
 );
 
-CREATE INDEX idx_fusion_config_mode ON fusion_config(mode);
+CREATE INDEX idx_fusion_config_mode ON fusion_config(mode); 
 CREATE INDEX idx_fusion_config_active ON fusion_config(is_active);
 
 -- Create model_registry table

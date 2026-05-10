@@ -30,6 +30,7 @@ tqdm==4.66.1
 # Apache Spark for parallel processing
 pyspark==3.5.0
 pyarrow==14.0.2
+ray[data]==2.30.0
 
 # YouTube/TikTok API for video fetching
 google-api-python-client==2.108.0

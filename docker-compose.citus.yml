@@ -1,0 +1,168 @@
+# ============================================================================
+# DOCKER COMPOSE EXTENSION - CITUS 5-NODE CLUSTER
+# ============================================================================
+# Add this to docker-compose.yml to run 1 Coordinator + 4 Worker nodes
+#
+# Usage:
+# 1. Save this as docker-compose.citus.yml
+# 2. Run: docker-compose -f docker-compose.yml -f docker-compose.citus.yml up -d
+#
+# Or modify existing docker-compose.yml to include these services
+# ============================================================================
+
+version: '3.8'
+
+services:
+  # ========================================================================
+  # COORDINATOR NODE - Citus Coordinator
+  # ========================================================================
+  postgres_coordinator:
+    image: citusdata/citus:12.1
+    container_name: citus_coordinator
+    hostname: postgres_coordinator
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-video_classifier}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme123}
+      POSTGRES_DB: ${POSTGRES_DB:-video_classifier}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+    volumes:
+      - pgdata_coordinator:/var/lib/postgresql/data
+      - ./docker/init-db/00-citus-init.sql:/docker-entrypoint-initdb.d/00-citus-init.sql
+      - ./docker/init-db/01-init-distributed.sql:/docker-entrypoint-initdb.d/01-init-distributed.sql
+      - ./docker/init-db/02-horizontal-fragmentation.sql:/docker-entrypoint-initdb.d/02-horizontal-fragmentation.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+    depends_on:
+      - postgres_worker_1
+      - postgres_worker_2
+      - postgres_worker_3
+      - postgres_worker_4
+
+  # ========================================================================
+  # WORKER NODES
+  # ========================================================================
+
+  postgres_worker_1:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_1
+    hostname: postgres_worker_1
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-video_classifier}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme123}
+      POSTGRES_DB: ${POSTGRES_DB:-video_classifier}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_1:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+
+  postgres_worker_2:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_2
+    hostname: postgres_worker_2
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-video_classifier}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme123}
+      POSTGRES_DB: ${POSTGRES_DB:-video_classifier}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_2:/var/lib/postgresql/data
+    ports:
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+
+  postgres_worker_3:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_3
+    hostname: postgres_worker_3
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-video_classifier}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme123}
+      POSTGRES_DB: ${POSTGRES_DB:-video_classifier}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_3:/var/lib/postgresql/data
+    ports:
+      - "5435:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+
+  postgres_worker_4:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_4
+    hostname: postgres_worker_4
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-video_classifier}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme123}
+      POSTGRES_DB: ${POSTGRES_DB:-video_classifier}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_4:/var/lib/postgresql/data
+    ports:
+      - "5436:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+
+# ============================================================================
+# VOLUMES
+# ============================================================================
+volumes:
+  pgdata_coordinator:
+    driver: local
+  pgdata_worker_1:
+    driver: local
+  pgdata_worker_2:
+    driver: local
+  pgdata_worker_3:
+    driver: local
+  pgdata_worker_4:
+    driver: local
+
+# ============================================================================
+# NETWORKS (Reference existing network from docker-compose.yml)
+# ============================================================================
+# The network 'video_classifier_network' must already exist in docker-compose.yml
+# If not, add:
+# networks:
+#   video_classifier_network:
+#     driver: bridge
+

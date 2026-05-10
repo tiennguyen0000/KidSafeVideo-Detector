@@ -134,7 +134,7 @@ class DataIngestion:
                 
                 # Handle different CSV formats
                 link = row['link'].strip()
-                db.update_video_status(link, 'pending_preprocessing')
+                db.update_video_status(link, 'pending')
                 
                 # Filename in CSV format: "Safe/7315656508602256648.mp4"
                 # Keep the full path including folder
@@ -339,7 +339,7 @@ class DataIngestion:
         
         # for video in videos_with_file:
         #     logger.info(f"Turn on processing for local-file video")
-        #     db.update_video_status(video['video_id'], 'pending_preprocessing')
+        #     db.update_video_status(video['video_id'], 'pending')
 
         total = len(videos_with_file) + len(videos_need_download)
         results = {

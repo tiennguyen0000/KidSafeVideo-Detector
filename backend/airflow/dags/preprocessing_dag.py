@@ -17,7 +17,7 @@ Training videos (with label):
 Inference videos (no label):
     - No augmentation (1 sample per video)
     - Saved to database with split='inference'
-    - Status updated to 'pending_inference' (inference DAG will pick it up)
+    - Status updated to 'pending' (inference DAG will pick it up)
     - Triggers inference DAG
 
 Database-driven:
@@ -239,7 +239,8 @@ def scan_new_videos(**context):
     # =========================================================================
     # First, count total pending videos
     # =========================================================================
-    total_pending_query = "SELECT COUNT(*) as count FROM videos WHERE status_preprocess = 'pending_preprocessing'"
+    total_pending_query = "SELECT COUNT(*) as count FROM videos WHERE status_preprocess = 'pending'"
+
     try:
         result = db.execute(total_pending_query, fetch=True)
         total_pending = result[0]['count'] if result else 0
@@ -248,18 +249,18 @@ def scan_new_videos(**context):
         total_pending = "unknown"
     
     # =========================================================================
-    # Polling Postgres for pending_preprocessing videos (created/updated in last 2 hours)
+    # Polling Postgres for pending videos (created/updated in last 2 hours)
     # Note: Kafka is only used for video search → ingestion trigger
-    # The source of truth is the 'pending_preprocessing' status in Postgres
+    # The source of truth is the 'pending' status in Postgres
     # =========================================================================
     logger.info("Polling Postgres for recently pending videos...")
     
-    # Get videos that are pending_preprocessing AND were either:
+    # Get videos that are pending AND were either:
     # 1. Created in the last 2 hours (new videos), OR
-    # 2. Updated to 'pending_preprocessing' status recently
+    # 2. Updated to 'pending' status recently
     recent_pending_query = """
         SELECT * FROM videos 
-        WHERE status_preprocess = 'pending_preprocessing' 
+        WHERE status_preprocess = 'pending' 
         AND (
             created_at >= NOW() - INTERVAL '2 hours'
             OR updated_at >= NOW() - INTERVAL '2 hours'
@@ -270,19 +271,19 @@ def scan_new_videos(**context):
     
     try:
         videos = db.execute(recent_pending_query, fetch=True) or []
-        logger.info(f"Found {len(videos)} videos with status='pending_preprocessing' in last 2 hours")
+        logger.info(f"Found {len(videos)} videos with status='pending' in last 2 hours")
         
-        # If no recent videos, check if there are old pending_preprocessing videos (edge case)
+        # If no recent videos, check if there are old pending videos (edge case)
         if len(videos) == 0:
-            old_pending = db.get_videos_by_status('pending_preprocessing', limit=100)
+            old_pending = db.get_videos_by_status('pending', limit=100)
             if old_pending:
-                logger.warning(f"No recent pending_preprocessing videos, but found {len(old_pending)} old pending_preprocessing videos")
-                logger.info("Processing old pending_preprocessing videos as fallback...")
+                logger.warning(f"No recent pending videos, but found {len(old_pending)} old pending videos")
+                logger.info("Processing old pending videos as fallback...")
                 videos = old_pending
     except Exception as e:
-        logger.warning(f"Recent query failed: {e}, falling back to all pending_preprocessing")
-        videos = db.get_videos_by_status('pending_preprocessing', limit=100)
-        logger.info(f"Found {len(videos)} videos with status='pending_preprocessing' in Postgres")
+        logger.warning(f"Recent query failed: {e}, falling back to all pending")
+        videos = db.get_videos_by_status('pending', limit=100)
+        logger.info(f"Found {len(videos)} videos with status='pending' in Postgres")
     
     # Log batch info
     if isinstance(total_pending, int) and total_pending > len(videos):
@@ -1001,7 +1002,7 @@ def create_inference_samples(**context):
     """
     Create inference samples and mark videos as ready for inference.
     
-    Saves samples to database and updates video status to 'pending_inference'.
+    Saves samples to database and updates video status to 'pending'.
     Inference DAG will scan PostgreSQL for videos with this status.
     """
     logger.info("=" * 80)
@@ -1046,8 +1047,8 @@ def create_inference_samples(**context):
             )
             db.update_sample_split_v2(sample_id, 'inference')
             
-            # Update video status to 'pending_inference' (replaces Kafka queue)
-            db.update_video_status(video_id, 'pending_inference')
+            # Update video status to 'pending' (replaces Kafka queue)
+            db.update_video_status(video_id, 'pending_to_inference')
             inference_count += 1
             logger.info(f"  ✅ Ready for inference: video={video_id[:50]}..., sample={sample_id}")
         else:
@@ -1132,7 +1133,7 @@ def finalize_preprocessing(**context):
     Finalize: update video statuses.
     
     Only updates training videos to 'preprocessed'.
-    Inference videos should keep status='pending_inference' (set by create_inference_samples).
+    Inference videos should keep status='pending' (set by create_inference_samples).
     
     Also checks if there are more pending videos and triggers another run if needed.
     """
@@ -1146,7 +1147,7 @@ def finalize_preprocessing(**context):
     logger.info("FINALIZING")
     logger.info("=" * 80)
     
-    # Only finalize training videos (inference videos should keep 'pending_inference' status)
+    # Only finalize training videos (inference videos should keep 'pending' status)
     inference_video_ids_set = set(inference_video_ids)
     training_video_ids = [vid for vid in video_ids if vid not in inference_video_ids_set]
     
@@ -1159,14 +1160,14 @@ def finalize_preprocessing(**context):
             logger.error(f"Failed {video_id}: {e}")
     
     logger.info(f"Finalized {completed}/{len(training_video_ids)} training videos")
-    logger.info(f"Skipped {len(inference_video_ids)} inference videos (keep status='pending_inference')")
+    logger.info(f"Skipped {len(inference_video_ids)} inference videos (keep status='pending')")
     
     # =========================================================================
     # CHECK FOR MORE PENDING VIDEOS AND TRIGGER ANOTHER RUN
     # =========================================================================
     remaining_query = """
         SELECT COUNT(*) as count FROM videos 
-        WHERE status_preprocess = 'pending_preprocessing'
+        WHERE status_preprocess = 'pending'
     """
     try:
         result = db.execute(remaining_query, fetch=True)

@@ -213,14 +213,14 @@ def _queue_preprocessed_videos(preprocessed_videos: list) -> int:
         
         if samples:
             sample_id = samples[0]['sample_id']
-            # Update status to pending_inference (inference DAG will pick it up)
-            db.update_video_status(video_url, 'pending_inference')
+            # Update status to pending (inference DAG will pick it up)
+            db.update_video_status(video_url, 'pending')
             added_count += 1
-            logger.info(f"Marked as pending_inference: {video_url[:30]}... (sample={sample_id})")
+            logger.info(f"Marked as pending: {video_url[:30]}... (sample={sample_id})")
         else:
-            logger.warning(f"No sample found for {video_url[:30]}..., marking as pending_preprocessing")
-            # Mark as pending_preprocessing (preprocessing DAG will pick it up)
-            db.update_video_status(video_url, 'pending_preprocessing')
+            logger.warning(f"No sample found for {video_url[:30]}..., marking as pending")
+            # Mark as pending (preprocessing DAG will pick it up)
+            db.update_video_status(video_url, 'pending')
     
     return added_count
 

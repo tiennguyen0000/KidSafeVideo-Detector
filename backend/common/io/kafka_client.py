@@ -314,7 +314,7 @@ class KafkaConsumer:
                     if max_messages is not None and count >= max_messages:
                         return
     
-    def get_pending_preprocessing_count(self) -> int:
+    def get_pending_count(self) -> int:
         """Get approximate count of pending preprocessing tasks."""
         try:
             from kafka import KafkaAdminClient

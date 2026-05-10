@@ -21,8 +21,10 @@ USER airflow
 
 # Copy and install Python dependencies first (for better layer caching)
 COPY --chown=airflow:root docker/requirements/airflow-requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r /tmp/requirements.txt && \
+RUN python -m pip install --no-cache-dir --upgrade \
+    setuptools==68.2.2 \
+    wheel && \
+    python -m pip install --no-cache-dir --no-build-isolation -r /tmp/requirements.txt && \
     rm /tmp/requirements.txt
 
 # Set working directory
@@ -42,7 +44,11 @@ COPY --chown=airflow:root backend/airflow/dags /opt/airflow/dags
 RUN mkdir -p /opt/airflow/logs \
              /opt/airflow/plugins \
              /opt/airflow/data/raw \
-             /opt/airflow/data/processed
+             /opt/airflow/data/processed \
+             /home/airflow/.cache/huggingface/hub \
+             /home/airflow/.cache/huggingface/transformers \
+             /home/airflow/.cache/torch && \
+    chown -R airflow:root /home/airflow/.cache
 
 # Set PYTHONPATH for proper module resolution
 ENV PYTHONPATH=/opt/airflow:$PYTHONPATH

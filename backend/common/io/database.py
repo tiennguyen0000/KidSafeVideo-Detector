@@ -91,13 +91,13 @@ class DatabaseClient:
         """
         query = """
             INSERT INTO videos (video_id, filename, label, title, storage_path, status_preprocess)
-            VALUES (%s, %s, NULL, %s, %s, 'pending_preprocessing')
+            VALUES (%s, %s, NULL, %s, %s, 'pending')
             ON CONFLICT (video_id) DO UPDATE
             SET filename = COALESCE(EXCLUDED.filename, videos.filename),
                 title = COALESCE(EXCLUDED.title, videos.title),
                 storage_path = COALESCE(EXCLUDED.storage_path, videos.storage_path),
                 status_preprocess = CASE 
-                    WHEN videos.label IS NULL THEN 'pending_preprocessing'  -- Keep pending_preprocessing for inference-only
+                    WHEN videos.label IS NULL THEN 'pending'  -- Keep pending for inference-only
                     ELSE videos.status_preprocess
                 END,
                 updated_at = CURRENT_TIMESTAMP
@@ -126,19 +126,19 @@ class DatabaseClient:
         query = "UPDATE videos SET status_preprocess = %s, updated_at = CURRENT_TIMESTAMP WHERE video_id = %s"
         self.execute(query, (status, video_id))
     
-    def get_videos_pending_inference(self, limit: int = 100) -> List[Dict]:
+    def get_videos_pending(self, limit: int = 100) -> List[Dict]:
         """
         Get videos pending inference with their sample_id.
         
         Returns videos that:
-        - Have status_preprocess = 'pending_inference'
+        - Have status_preprocess = 'pending'
         - Have inference samples in training_samples_v2 (split='inference')
         """
         query = """
             SELECT v.*, s.sample_id
             FROM videos v
             INNER JOIN training_samples_v2 s ON v.video_id = s.video_id
-            WHERE v.status_preprocess = 'pending_inference'
+            WHERE v.status_preprocess = 'pending_to_inference'
               AND s.split = 'inference'
             ORDER BY v.created_at ASC
             LIMIT %s

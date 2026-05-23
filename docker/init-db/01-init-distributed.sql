@@ -4,11 +4,9 @@
 -- Run on COORDINATOR node only. Citus automatically replicates schema to workers.
 -- 
 -- Distribution Strategy:
--- - videos, training_samples_v2, predictions: DISTRIBUTED (hash/list/range sharding)
+-- - video-centric tables: DISTRIBUTED by video_id hash
 -- - fusion_config, model_registry: REFERENCE (100% replicated on all workers)
--- - training_metrics, sample_predictions: DISTRIBUTED (with colocation)
---
--- This replaces 01-init.sql for Citus deployments
+-- - model-centric analytics tables: DISTRIBUTED by model_id hash
 -- ============================================================================
 
 -- ============================================================================
@@ -65,26 +63,8 @@ CREATE TABLE IF NOT EXISTS video_preprocess (
 
 CREATE INDEX idx_video_preprocess_video_id ON video_preprocess(video_id);
 
--- Create training_samples table (distributed)
-CREATE TABLE IF NOT EXISTS training_samples (
-    id SERIAL,
-    video_id TEXT NOT NULL,
-    label TEXT NOT NULL,
-    frame_indices JSONB,
-    transcript_available BOOLEAN DEFAULT FALSE,
-    mode_ready TEXT,
-    split TEXT DEFAULT 'train',  -- 'train', 'val', 'test'
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT fk_training_samples FOREIGN KEY (video_id) 
-        REFERENCES videos_meta(video_id) ON DELETE CASCADE
-);
-
-CREATE INDEX idx_training_samples_video_id ON training_samples(video_id);
-CREATE INDEX idx_training_samples_split ON training_samples(split);
-CREATE INDEX idx_training_samples_label ON training_samples(label);
-
--- Create training_samples_v2 table (PRIMARY - distributed by video_id, co-located with videos)
-CREATE TABLE IF NOT EXISTS training_samples_v2 (
+-- Create samples table (PRIMARY sample-level dataset used by DAGs)
+CREATE TABLE IF NOT EXISTS samples (
     sample_id TEXT NOT NULL,
     video_id TEXT NOT NULL,
     label TEXT,  -- NULL for inference samples
@@ -95,14 +75,15 @@ CREATE TABLE IF NOT EXISTS training_samples_v2 (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (sample_id, video_id),  -- Composite key includes partition column
-    CONSTRAINT fk_training_samples_v2 FOREIGN KEY (video_id) 
+    CONSTRAINT fk_samples FOREIGN KEY (video_id) 
         REFERENCES videos_meta(video_id) ON DELETE CASCADE
 );
 
-CREATE INDEX idx_training_samples_v2_video ON training_samples_v2(video_id);
-CREATE INDEX idx_training_samples_v2_label ON training_samples_v2(label);
-CREATE INDEX idx_training_samples_v2_split ON training_samples_v2(split);
-CREATE INDEX idx_training_samples_v2_sample_split ON training_samples_v2(sample_id, split);
+CREATE INDEX idx_samples_video ON samples(video_id);
+CREATE INDEX idx_samples_sample ON samples(sample_id);
+CREATE INDEX idx_samples_label ON samples(label);
+CREATE INDEX idx_samples_split ON samples(split);
+CREATE INDEX idx_samples_sample_split ON samples(sample_id, split);
 
 -- ============================================================================
 -- PHASE 2: REFERENCE TABLES (100% Replicated on All Workers)
@@ -154,7 +135,7 @@ CREATE TABLE IF NOT EXISTS search_results (
 CREATE INDEX idx_search_results_expires ON search_results(expires_at);
 
 -- ============================================================================
--- PHASE 3: DISTRIBUTED RESULT TABLES (Co-located with training_samples_v2)
+-- PHASE 3: DISTRIBUTED RESULT TABLES (sample/model analytics)
 -- ============================================================================
 
 -- Create predictions table (distributed by created_at for range partitioning)
@@ -211,11 +192,11 @@ CREATE INDEX idx_training_metrics_model_id ON training_metrics(model_id);
 CREATE INDEX idx_training_metrics_split ON training_metrics(split);
 CREATE INDEX idx_training_metrics_epoch ON training_metrics(epoch);
 
--- Create sample_predictions table (distributed by sample_id hash, or co-located with training_samples_v2)
+-- Create sample_predictions table for per-sample error analysis
 CREATE TABLE IF NOT EXISTS sample_predictions (
     id SERIAL,
     model_id INTEGER NOT NULL,
-    sample_id TEXT NOT NULL,  -- References training_samples_v2.sample_id
+    sample_id TEXT NOT NULL,  -- References samples.sample_id
     true_label TEXT NOT NULL,
     predicted_label TEXT NOT NULL,
     confidence FLOAT,
@@ -262,9 +243,9 @@ BEGIN
 END;
 $$ language 'plpgsql';
 
--- NOTE: Triggers on distributed tables will be created AFTER distribution
--- For now, skip triggers on tables that will be distributed (videos_meta, videos_content, etc.)
--- Citus requires triggers to be defined on distributed tables after distribution
+-- NOTE: Triggers on distributed tables are created AFTER distribution.
+-- The runtime schema uses videos_meta + videos_content directly; there is no
+-- legacy compatibility layer for a monolithic videos table.
 
 -- Create function to auto-cleanup expired search results
 -- (search_results will be a reference table, so trigger can be created now)

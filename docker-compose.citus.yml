@@ -165,4 +165,3 @@ volumes:
 # networks:
 #   video_classifier_network:
 #     driver: bridge
-

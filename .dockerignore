@@ -16,6 +16,8 @@ build/
 venv/
 env/
 ENV/
+frontend/node_modules/
+frontend/dist/
 
 # IDE
 .vscode/

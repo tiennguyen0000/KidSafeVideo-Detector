@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import {
   searchVideos,
   getSearchResults,
@@ -7,12 +7,31 @@ import {
   getPrediction,
 } from "../api";
 
+const SEARCH_POLL_INTERVAL_MS = 2000;
+const SEARCH_TIMEOUT_MS = 30000;
+const INFERENCE_POLL_INTERVAL_MS = 5000;
+const INFERENCE_TIMEOUT_MS = 300000;
+const ACTIVE_INFERENCE_STATUSES = new Set(["pending", "queued", "processing"]);
+
 /**
  * Get consistent video ID from video object
  * Handles both YouTube (with id field) and TikTok (with videoId/video_id field)
  */
 function getVideoId(video) {
   return video.id || video.videoId || video.video_id || video.videoUrl || "";
+}
+
+function buildInferenceResult(result) {
+  return {
+    prediction: result.prediction,
+    confidence: result.confidence,
+    source: result.source || "inference",
+    is_harmful: result.prediction !== "Safe",
+  };
+}
+
+function getErrorMessage(error, fallbackMessage) {
+  return error instanceof Error ? error.message : fallbackMessage;
 }
 
 /**
@@ -24,71 +43,101 @@ export function useInference() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [inferenceStatus, setInferenceStatus] = useState({}); // { videoId: { status, result } }
+  const timerRefs = useRef({
+    searchInterval: null,
+    searchTimeout: null,
+    inferenceInterval: null,
+    inferenceTimeout: null,
+  });
 
-  /**
-   * Search for videos
-   */
-  const search = useCallback(async (keyword, videoType = "regular") => {
-    if (!keyword.trim()) return;
-
-    setLoading(true);
-    setError(null);
-    setInferenceStatus({});
-    setVideos([]);
-
-    try {
-      // Start search (returns dag_run_id)
-      const response = await searchVideos(keyword, videoType);
-
-      if (response.status === "error") {
-        throw new Error(response.message || "Search failed");
-      }
-
-      const dagRunId = response.dag_run_id;
-      let foundVideos = false;
-
-      // Poll for results every 2 seconds
-      const pollInterval = setInterval(async () => {
-        try {
-          const result = await getSearchResults(dagRunId);
-
-          if (result.status === "completed" && result.videos) {
-            clearInterval(pollInterval);
-            foundVideos = true;
-            setVideos(result.videos);
-            setLoading(false);
-
-            // Auto-start batch inference for all videos
-            runBatchInferenceForVideos(result.videos, "local");
-          } else if (result.status === "error") {
-            clearInterval(pollInterval);
-            foundVideos = true;
-            setError(result.error || "Search failed");
-            setLoading(false);
-          }
-          // If status === 'pending', keep polling
-        } catch (err) {
-          clearInterval(pollInterval);
-          foundVideos = true;
-          setError(err.message);
-          setLoading(false);
-        }
-      }, 2000);
-
-      // Timeout after 30 seconds
-      setTimeout(() => {
-        clearInterval(pollInterval);
-        if (!foundVideos) {
-          setError("Search timeout - please try again");
-          setLoading(false);
-        }
-      }, 30000);
-    } catch (err) {
-      setError(err.message);
-      setVideos([]);
-      setLoading(false);
+  const clearTimer = useCallback((key) => {
+    if (timerRefs.current[key]) {
+      clearTimeout(timerRefs.current[key]);
+      timerRefs.current[key] = null;
     }
   }, []);
+
+  const clearSearchTimers = useCallback(() => {
+    clearTimer("searchInterval");
+    clearTimer("searchTimeout");
+  }, [clearTimer]);
+
+  const clearInferenceTimers = useCallback(() => {
+    clearTimer("inferenceInterval");
+    clearTimer("inferenceTimeout");
+  }, [clearTimer]);
+
+  const setVideoInferenceState = useCallback((videoId, status, result = null, errorMessage = null) => {
+    setInferenceStatus((prev) => ({
+      ...prev,
+      [videoId]: { status, result, error: errorMessage },
+    }));
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearSearchTimers();
+      clearInferenceTimers();
+    };
+  }, [clearSearchTimers, clearInferenceTimers]);
+
+  /**
+   * Poll for inference results for queued videos.
+   */
+  const pollQueuedVideos = useCallback(
+    (queuedVideoIds) => {
+      clearInferenceTimers();
+      const pendingVideoIds = new Set(queuedVideoIds);
+
+      timerRefs.current.inferenceInterval = setInterval(async () => {
+        const videoChecks = await Promise.all(
+          [...pendingVideoIds].map(async (videoId) => {
+            try {
+              const result = await getPrediction(videoId);
+              return { videoId, result };
+            } catch (requestError) {
+              return { videoId, requestError };
+            }
+          }),
+        );
+
+        for (const { videoId, result, requestError } of videoChecks) {
+          if (requestError) {
+            continue;
+          }
+
+          if (result.status === "completed") {
+            pendingVideoIds.delete(videoId);
+            setVideoInferenceState(videoId, "done", buildInferenceResult(result));
+            continue;
+          }
+
+          if (result.status === "error") {
+            pendingVideoIds.delete(videoId);
+            setVideoInferenceState(videoId, "error", null, result.message || "Inference failed");
+            continue;
+          }
+
+          if (!ACTIVE_INFERENCE_STATUSES.has(result.status)) {
+            pendingVideoIds.delete(videoId);
+            setVideoInferenceState(videoId, "error", null, "Unknown inference status");
+          }
+        }
+
+        if (pendingVideoIds.size === 0) {
+          clearInferenceTimers();
+        }
+      }, INFERENCE_POLL_INTERVAL_MS);
+
+      timerRefs.current.inferenceTimeout = setTimeout(() => {
+        clearInferenceTimers();
+        pendingVideoIds.forEach((videoId) => {
+          setVideoInferenceState(videoId, "error", null, "Inference timeout - please try again");
+        });
+      }, INFERENCE_TIMEOUT_MS);
+    },
+    [clearInferenceTimers, setVideoInferenceState],
+  );
 
   /**
    * Run batch inference for all videos
@@ -98,129 +147,104 @@ export function useInference() {
    */
   const runBatchInferenceForVideos = useCallback(
     async (videoList, pipeline = "local") => {
-      // Set all videos to loading initially
       const initialStatus = {};
       videoList.forEach((video) => {
         const videoId = getVideoId(video);
-        initialStatus[videoId] = { status: "loading", result: null };
+        initialStatus[videoId] = { status: "loading", result: null, error: null };
       });
       setInferenceStatus(initialStatus);
+      clearInferenceTimers();
 
       try {
         const response = await runBatchInference(videoList, pipeline);
 
-        // Update status for videos with existing predictions (from feature store or cache)
         if (response.existing_predictions) {
           response.existing_predictions.forEach((pred) => {
-            setInferenceStatus((prev) => ({
-              ...prev,
-              [pred.video_id]: {
-                status: "done",
-                result: {
-                  prediction: pred.prediction,
-                  confidence: pred.confidence,
-                  source: pred.source,
-                  is_harmful: pred.prediction !== "Safe",
-                },
-              },
-            }));
+            setVideoInferenceState(pred.video_id, "done", buildInferenceResult(pred));
           });
         }
 
-        // For queued videos, poll for results
         if (response.queued_videos && response.queued_videos.length > 0) {
-          // These videos are being processed, poll for results
-          pollQueuedVideos(response.queued_videos, pipeline);
+          pollQueuedVideos(response.queued_videos);
         }
-      } catch (err) {
-        console.error("Batch inference error:", err);
-        // Set all videos to error state
+      } catch (requestError) {
+        const message = getErrorMessage(requestError, "Batch inference failed");
         videoList.forEach((video) => {
           const videoId = getVideoId(video);
-          setInferenceStatus((prev) => ({
-            ...prev,
-            [videoId]: { status: "error", result: null, error: err.message },
-          }));
+          setVideoInferenceState(videoId, "error", null, message);
         });
       }
     },
-    [],
+    [clearInferenceTimers, pollQueuedVideos, setVideoInferenceState],
   );
 
   /**
-   * Poll for inference results for queued videos
+   * Search for videos
    */
-  const pollQueuedVideos = useCallback(
-    (queuedVideoIds, pipeline) => {
-      const pollInterval = setInterval(async () => {
-        let allDone = true;
+  const search = useCallback(
+    async (keyword, videoType = "regular") => {
+      if (!keyword.trim()) return;
 
-        for (const videoId of queuedVideoIds) {
-          const currentStatus = inferenceStatus[videoId];
-          if (
-            currentStatus?.status === "done" ||
-            currentStatus?.status === "error"
-          ) {
-            continue;
-          }
+      clearSearchTimers();
+      clearInferenceTimers();
+      setLoading(true);
+      setError(null);
+      setInferenceStatus({});
+      setVideos([]);
 
+      try {
+        const response = await searchVideos(keyword, videoType);
+
+        if (response.status === "error") {
+          throw new Error(response.message || "Search failed");
+        }
+
+        const dagRunId = response.dag_run_id;
+        let searchResolved = false;
+
+        timerRefs.current.searchInterval = setInterval(async () => {
           try {
-            // Poll individual video result using GET endpoint (better for polling)
-            const result = await getPrediction(videoId);
+            const result = await getSearchResults(dagRunId);
 
-            if (result.status === "completed") {
-              setInferenceStatus((prev) => ({
-                ...prev,
-                [videoId]: {
-                  status: "done",
-                  result: {
-                    prediction: result.prediction,
-                    confidence: result.confidence,
-                    source: result.source || "inference",
-                    is_harmful: result.prediction !== "Safe",
-                  },
-                },
-              }));
-            } else if (
-              result.status === "pending" ||
-              result.status === "queued" ||
-              result.status === "pending" ||
-              result.status === "pending" ||
-              result.status === "processing"
-            ) {
-              // Still processing, continue polling
-              allDone = false;
-            } else if (result.status === "error") {
-              // Error status
-              setInferenceStatus((prev) => ({
-                ...prev,
-                [videoId]: {
-                  status: "error",
-                  result: null,
-                  error: result.message || "Inference failed",
-                },
-              }));
-            } else {
-              // Unknown status, continue polling
-              allDone = false;
+            if (result.status === "completed" && result.videos) {
+              searchResolved = true;
+              clearSearchTimers();
+              setVideos(result.videos);
+              setLoading(false);
+              runBatchInferenceForVideos(result.videos, "local");
+              return;
             }
-          } catch (err) {
-            console.error(`Error polling inference for ${videoId}:`, err);
-            allDone = false;
+
+            if (result.status === "error") {
+              searchResolved = true;
+              clearSearchTimers();
+              setError(result.error || "Search failed");
+              setLoading(false);
+            }
+          } catch (requestError) {
+            searchResolved = true;
+            clearSearchTimers();
+            setError(getErrorMessage(requestError, "Search failed"));
+            setLoading(false);
           }
-        }
+        }, SEARCH_POLL_INTERVAL_MS);
 
-        if (allDone) {
-          clearInterval(pollInterval);
-        }
-      }, 5000); // Poll every 5 seconds
+        timerRefs.current.searchTimeout = setTimeout(() => {
+          if (searchResolved) {
+            return;
+          }
 
-      // Timeout after 5 minutes
-      setTimeout(() => {
-        clearInterval(pollInterval);
-      }, 300000);
+          clearSearchTimers();
+          setError("Search timeout - please try again");
+          setLoading(false);
+        }, SEARCH_TIMEOUT_MS);
+      } catch (requestError) {
+        setError(getErrorMessage(requestError, "Search failed"));
+        setVideos([]);
+        setLoading(false);
+      }
     },
-    [inferenceStatus],
+    [clearInferenceTimers, clearSearchTimers, runBatchInferenceForVideos],
   );
 
   /**
@@ -235,26 +259,17 @@ export function useInference() {
 
       try {
         const result = await runInference(videoId, pipeline);
-        setInferenceStatus((prev) => ({
-          ...prev,
-          [videoId]: {
-            status: "done",
-            result: {
-              prediction: result.prediction,
-              confidence: result.confidence,
-              source: result.source || "inference",
-              is_harmful: result.prediction !== "Safe",
-            },
-          },
-        }));
-      } catch (err) {
-        setInferenceStatus((prev) => ({
-          ...prev,
-          [videoId]: { status: "error", result: null, error: err.message },
-        }));
+        setVideoInferenceState(videoId, "done", buildInferenceResult(result));
+      } catch (requestError) {
+        setVideoInferenceState(
+          videoId,
+          "error",
+          null,
+          getErrorMessage(requestError, "Inference failed"),
+        );
       }
     },
-    [],
+    [setVideoInferenceState],
   );
 
   /**

@@ -152,7 +152,7 @@ SELECT
     ts.label,
     vm.filename,
     vm.status_preprocess
-FROM training_samples_v2 ts
+FROM samples ts
 JOIN videos_meta vm ON ts.video_id = vm.video_id
 WHERE ts.split = 'train'
 LIMIT 1000;
@@ -230,7 +230,7 @@ SELECT run_command_on_workers(
 
 -- Test: Local join works on worker
 SELECT run_command_on_workers($$
-    SELECT count(*) FROM training_samples_v2 ts
+    SELECT count(*) FROM samples ts
     JOIN videos_meta vm ON ts.video_id = vm.video_id
     WHERE ts.split = 'train'
 $$) as local_join_count;
@@ -241,7 +241,7 @@ $$) as local_join_count;
 
 -- IF any shard size is >2x mean (imbalance detected):
 -- SELECT rebalance_table_shards('videos_meta');
--- SELECT rebalance_table_shards('training_samples_v2');
+-- SELECT rebalance_table_shards('samples');
 -- SELECT rebalance_table_shards('predictions');
 
 -- IF write throughput is low, check:

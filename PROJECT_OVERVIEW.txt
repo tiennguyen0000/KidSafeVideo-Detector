@@ -1,0 +1,37 @@
+KidSafeVideo Detector - Tong quan ngan
+=====================================
+
+Muc tieu
+- He thong tim kiem, ingest, tien xu ly, train va suy luan de phat hien video co noi dung doc hai.
+- Ho tro luong video tu YouTube, Shorts va TikTok.
+
+Kien truc chinh
+- Frontend: React + Vite, giao dien cho search, inference, training va settings.
+- API: FastAPI, lam lop giao tiep nhe de trigger workflow va doc ket qua.
+- Orchestration: Airflow DAGs xu ly ingestion, preprocessing, inference, training va cleanup.
+- Data layer: PostgreSQL, MinIO, Kafka; branch nay co bo sung cac thanh phan Citus cho mo hinh phan tan.
+
+Luong xu ly
+1. Frontend gui yeu cau search hoac training.
+2. FastAPI trigger DAG phu hop trong Airflow.
+3. Worker xu ly video, transcript, feature va model.
+4. Ket qua duoc luu vao database/object storage va tra lai cho frontend.
+
+Thu muc can xem
+- backend/: API, DAGs, pipeline, model, database client.
+- frontend/: giao dien React va cac hooks cho search/inference/training.
+- docker/: Dockerfiles va SQL khoi tao database.
+- config/: cau hinh chung.
+- data/: du lieu CSV mau.
+
+File quan trong
+- docker-compose.yml: stack chay chinh.
+- docker-compose.citus.yml: stack mo rong cho Citus.
+- backend/main.py: entrypoint FastAPI.
+- backend/api/router.py: API routes.
+- frontend/src/hooks/useInference.js: luong search + batch inference o frontend.
+
+Trang thai da don
+- Da xoa toan bo file .md cu va giu lai 1 file mo ta ngan nay.
+- Da xoa file tam rong trong frontend.
+- Da clean mot so doan frontend debug/polling de code gon va on dinh hon.

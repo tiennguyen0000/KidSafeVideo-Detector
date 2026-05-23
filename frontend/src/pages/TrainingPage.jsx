@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useIngest } from '../hooks/useIngest';
-import { useTrain, PIPELINES } from '../hooks/useTrain';
+import { useTrain } from '../hooks/useTrain';
 import MetricsModal from '../components/MetricsModal';
 import './TrainingPage.css';
 
@@ -12,7 +12,6 @@ function TrainingPage() {
         result: ingestResult,
         status: ingestStatus,
         ingest,
-        reset: resetIngest,
         csvFiles,
         csvFilesLoading,
         loadCsvFiles,
@@ -29,12 +28,9 @@ function TrainingPage() {
         result: trainResult,
         status: trainStatus,
         startTraining,
-        reset: resetTraining,
-        models,
         modelsLoading,
         loadData,
         getModelsByPipeline,
-        fusionConfig,
         getFusionConfigByPipeline,
     } = useTrain();
 
@@ -42,11 +38,6 @@ function TrainingPage() {
     const [selectedCsv, setSelectedCsv] = useState('labels.csv');
     const [message, setMessage] = useState(null);
     const [selectedModelId, setSelectedModelId] = useState(null);
-
-    // Debug selected model ID
-    useEffect(() => {
-        console.log('selectedModelId changed:', selectedModelId);
-    }, [selectedModelId]);
 
     // Handle ingest result
     useEffect(() => {
@@ -91,23 +82,14 @@ function TrainingPage() {
     // Handle ingest click
     const handleIngest = useCallback(async () => {
         setMessage(null);
-        try {
-            // Pass selected CSV if not default
-            const csvPath = selectedCsv !== 'labels.csv' ? selectedCsv : null;
-            await ingest(autoTrain, csvPath);
-        } catch (err) {
-            // Error handled by hook
-        }
+        const csvPath = selectedCsv !== 'labels.csv' ? selectedCsv : null;
+        await ingest(autoTrain, csvPath);
     }, [ingest, autoTrain, selectedCsv]);
 
     // Handle train click
     const handleTrain = useCallback(async () => {
         setMessage(null);
-        try {
-            await startTraining();
-        } catch (err) {
-            // Error handled by hook
-        }
+        await startTraining();
     }, [startTraining]);
 
     // Get models for current pipeline
@@ -322,10 +304,7 @@ function TrainingPage() {
                                             <td>
                                                 <button
                                                     className="btn btn-sm btn-secondary"
-                                                    onClick={() => {
-                                                        console.log('Button clicked, model.id:', model.id);
-                                                        setSelectedModelId(model.id);
-                                                    }}
+                                                    onClick={() => setSelectedModelId(model.id)}
                                                     title="View detailed metrics"
                                                 >
                                                     View Metrics

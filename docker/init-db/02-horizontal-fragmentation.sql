@@ -5,9 +5,8 @@
 -- Configures how tables are distributed across 4 worker nodes.
 --
 -- Distribution Methods:
--- - HASH: Distribute by hash of column value (videos by video_id)
--- - LIST: Distribute by exact list values (training_samples_v2 by split)
--- - RANGE: Distribute by range (predictions by created_at)
+-- - HASH: Distribute by hash of the partition key
+-- - REFERENCE: Replicate small lookup tables to every worker
 -- ============================================================================
 
 -- ============================================================================
@@ -15,7 +14,7 @@
 -- ============================================================================
 DROP TRIGGER IF EXISTS update_videos_meta_timestamp ON videos_meta;
 DROP TRIGGER IF EXISTS update_videos_content_timestamp ON videos_content;
-DROP TRIGGER IF EXISTS update_training_samples_v2_timestamp ON training_samples_v2;
+DROP TRIGGER IF EXISTS update_samples_timestamp ON samples;
 DROP TRIGGER IF EXISTS update_search_results_timestamp ON search_results;
 
 -- ============================================================================
@@ -35,9 +34,9 @@ SELECT create_reference_table('search_results');
 -- SECTION 1: DISTRIBUTE PRIMARY TABLES (HASH by video_id)
 -- ============================================================================
 -- These tables are distributed by video_id hash to:
--- - Ensure co-location (same video_id stays on same worker)
+-- - Ensure colocation (same video_id stays on the same worker)
 -- - Balance load evenly across 4 workers
--- - Enable local joins between videos and training_samples_v2
+-- - Enable local joins between video-centric tables
 
 -- Distribute videos_meta table (hash by video_id, 4 shards)
 SELECT create_distributed_table('videos_meta', 'video_id', colocate_with := 'none');
@@ -48,19 +47,15 @@ SELECT create_distributed_table('videos_content', 'video_id', colocate_with := '
 -- Distribute video_preprocess table (hash by video_id, co-located with videos_meta)
 SELECT create_distributed_table('video_preprocess', 'video_id', colocate_with := 'videos_meta');
 
--- Distribute training_samples table (hash by video_id, co-located with videos_meta)
-SELECT create_distributed_table('training_samples', 'video_id', colocate_with := 'videos_meta');
-
--- Distribute training_samples_v2 table (hash by video_id, co-located with videos_meta)
--- This is the PRIMARY training data table used by Ray workers
-SELECT create_distributed_table('training_samples_v2', 'video_id', colocate_with := 'videos_meta');
+-- Distribute samples table (hash by video_id, co-located with videos_meta)
+-- This is the primary sample-level table used by preprocessing, training, and inference.
+SELECT create_distributed_table('samples', 'video_id', colocate_with := 'videos_meta');
 
 -- ============================================================================
 -- SECTION 2: DISTRIBUTE RESULT TABLES (CO-LOCATED WITH TRAINING DATA)
 -- ============================================================================
 
 -- Distribute predictions table (hash by video_id, co-located with videos_meta)
--- Alternative: Could use created_at for range partitioning, but hash by video_id simplifies joins
 SELECT create_distributed_table('predictions', 'video_id', colocate_with := 'videos_meta');
 
 -- Distribute training_metrics table (hash by model_id, NOT co-located with samples)
@@ -111,29 +106,3 @@ SET citus.enable_repartition_joins = on;
 
 -- Set task executor type to adaptive (good balance for mixed workloads)
 SET citus.task_executor_type = 'adaptive';
-
--- ============================================================================
--- MIGRATION NOTES
--- ============================================================================
--- 
--- If migrating from single-node PostgreSQL:
--- 
--- 1. Backup single-node data:
---    pg_dump video_classifier > backup.sql
--- 
--- 2. On Citus coordinator, create empty schema (01-init-distributed.sql)
--- 
--- 3. Migrate data (after verifying schema):
---    SELECT master_copy_shard_placement(shardid, 'source_node', source_port, 
---                                       'dest_node', dest_port, TRUE)
---    OR use application-level ETL to insert data back
--- 
--- 4. Verify shards balanced:
---    SELECT shardid, sum(shardlength) FROM pg_dist_shard GROUP BY shardid;
---    (Should be roughly equal size)
--- 
--- 5. If imbalanced, rebalance:
---    SELECT rebalance_table_shards('videos_meta');
---    SELECT rebalance_table_shards('training_samples_v2');
---
--- ============================================================================

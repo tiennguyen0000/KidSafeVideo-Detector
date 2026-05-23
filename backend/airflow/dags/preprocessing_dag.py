@@ -239,11 +239,8 @@ def scan_new_videos(**context):
     # =========================================================================
     # First, count total pending videos
     # =========================================================================
-    total_pending_query = "SELECT COUNT(*) as count FROM videos WHERE status_preprocess = 'pending'"
-
     try:
-        result = db.execute(total_pending_query, fetch=True)
-        total_pending = result[0]['count'] if result else 0
+        total_pending = db.count_videos_by_status('pending')
         logger.info(f"Total pending videos in database: {total_pending}")
     except:
         total_pending = "unknown"
@@ -258,19 +255,8 @@ def scan_new_videos(**context):
     # Get videos that are pending AND were either:
     # 1. Created in the last 2 hours (new videos), OR
     # 2. Updated to 'pending' status recently
-    recent_pending_query = """
-        SELECT * FROM videos 
-        WHERE status_preprocess = 'pending' 
-        AND (
-            created_at >= NOW() - INTERVAL '2 hours'
-            OR updated_at >= NOW() - INTERVAL '2 hours'
-        )
-        ORDER BY created_at DESC
-        LIMIT 100
-    """
-    
     try:
-        videos = db.execute(recent_pending_query, fetch=True) or []
+        videos = db.get_recent_videos_by_status('pending', hours=2, limit=100)
         logger.info(f"Found {len(videos)} videos with status='pending' in last 2 hours")
         
         # If no recent videos, check if there are old pending videos (edge case)
@@ -414,7 +400,7 @@ def pre_augmentation_sample(**context):
     # =========================================================================
     # STEP 2: Count samples for TRAIN split only (existing + new)
     # =========================================================================
-    existing_samples = db.get_training_samples_v2(split='train')
+    existing_samples = db.get_samples(split='train')
     existing_counts = Counter(s['label'] for s in existing_samples)
     
     # Count new TRAIN videos only
@@ -819,9 +805,23 @@ def extract_transcript(**context):
                                     response_format="text"
                                 )
                             
-                            transcript = clean_transcript(transcription) if transcription else ""
-                            
-                            # Success - wait before next request
+                            raw_transcript = str(transcription).strip() if transcription else ""
+                            raw_transcript = " ".join(raw_transcript.split())
+                            cleaned_transcript = clean_transcript(raw_transcript)
+
+                            if cleaned_transcript:
+                                transcript = cleaned_transcript
+                            elif raw_transcript:
+                                transcript = raw_transcript
+                                logger.warning(
+                                    "    Transcript was too short after cleaning; "
+                                    "keeping raw transcript instead"
+                                )
+                            else:
+                                transcript = "Nội dung rỗng"
+                                logger.warning("    Groq returned an empty transcript")
+
+                            # Successful response - wait before next request
                             time.sleep(2)
                             break
                             
@@ -971,7 +971,7 @@ def create_training_samples(**context):
         frame_info = frame_results.get(sample_id, [])
         chunk_info = chunk_results.get(sample_id, {})
         
-        db.upsert_samples(
+        db.upsert_sample(
             sample_id=sample_id,
             video_id=video_id,
             label=label,
@@ -979,7 +979,7 @@ def create_training_samples(**context):
             selected_frames=json.dumps(frame_info),
             selected_chunks=json.dumps(chunk_info)
         )
-        db.update_sample_split_v2(sample_id, split)
+        db.update_sample_split(sample_id, video_id, split)
         
         if split == 'train':
             train_count += 1
@@ -1037,7 +1037,7 @@ def create_inference_samples(**context):
         
         if has_frames and has_chunks:
             # Save to database (like training samples, with split='inference')
-            db.upsert_samples(
+            db.upsert_sample(
                 sample_id=sample_id,
                 video_id=video_id,
                 label=None, 
@@ -1045,7 +1045,7 @@ def create_inference_samples(**context):
                 selected_frames=json.dumps(frame_info),
                 selected_chunks=json.dumps(chunk_info)
             )
-            db.update_sample_split_v2(sample_id, 'inference')
+            db.update_sample_split(sample_id, video_id, 'inference')
             
             # Update video status to 'pending' (replaces Kafka queue)
             db.update_video_status(video_id, 'pending_to_inference')
@@ -1071,7 +1071,7 @@ def decide_training_trigger(**context):
     train_count = context['task_instance'].xcom_pull(task_ids='create_training_samples', key='train_count') or 0
     
     mode = config.get('system.mode', 'ultra_light')
-    total_train = len(db.get_training_samples_v2(split='train'))
+    total_train = len(db.get_samples(split='train'))
     
     logger.info(f"Training decision: train_count={train_count}, total_train={total_train}")
     
@@ -1092,7 +1092,7 @@ def trigger_training_pipeline(**context):
         trigger_dag_run(
             dag_id='training_advanced_fusion',
             run_id=run_id,
-            conf={"mode": mode, "use_pregenerated_samples": True}
+            conf={"mode": mode}
         )
         logger.info("✅ Triggered training DAG")
         return 1
@@ -1165,13 +1165,8 @@ def finalize_preprocessing(**context):
     # =========================================================================
     # CHECK FOR MORE PENDING VIDEOS AND TRIGGER ANOTHER RUN
     # =========================================================================
-    remaining_query = """
-        SELECT COUNT(*) as count FROM videos 
-        WHERE status_preprocess = 'pending'
-    """
     try:
-        result = db.execute(remaining_query, fetch=True)
-        remaining_count = result[0]['count'] if result else 0
+        remaining_count = db.count_videos_by_status('pending')
         
         if remaining_count > 0:
             logger.info(f"⚠️  Still {remaining_count} videos pending. Triggering another preprocessing run...")

@@ -38,24 +38,8 @@ def check_training_requirements(**context):
     # Get config
     conf = context.get('dag_run').conf or {}
     mode = conf.get('mode', os.environ.get('MODEL_MODE', config.system.get('mode', 'ultra_light')))
-    use_pregenerated = conf.get('use_pregenerated_samples', None)
-    
-    # Auto-detect: try v2 first (default), fallback to v1
-    if use_pregenerated is None:
-        # Auto-detect based on data availability
-        v2_samples = db.get_training_samples_v2(split='train')
-        if len(v2_samples) > 0:
-            use_pregenerated = True
-        else:
-            use_pregenerated = False
-    
-    # Use v2 table if pregenerated, else v1
-    if use_pregenerated:
-        train_samples = db.get_training_samples_v2(split='train')
-        val_samples = db.get_training_samples_v2(split='val')
-    else:
-        train_samples = db.get_training_samples(split='train')
-        val_samples = db.get_training_samples(split='val')
+    train_samples = db.get_samples(split='train')
+    val_samples = db.get_samples(split='val')
     
     train_count = len(train_samples)
     val_count = len(val_samples)
@@ -65,7 +49,7 @@ def check_training_requirements(**context):
     val_labels = Counter(s['label'] for s in val_samples)
     
     logger.info("=" * 60)
-    logger.info(f"Training Data Statistics (use_pregenerated={use_pregenerated})")
+    logger.info("Training Data Statistics (source=samples)")
     logger.info("=" * 60)
     logger.info(f"Total train samples: {train_count}")
     logger.info(f"Total val samples:   {val_count}")
@@ -142,12 +126,10 @@ def train_gated_fusion(**context):
     num_heads = int(conf.get('num_heads', 4))
     num_layers = int(conf.get('num_layers', 1))
     
-    # Auto-detect pregenerated samples
-    use_pregenerated = conf.get('use_pregenerated_samples', None)
-    if use_pregenerated is None:
-        v2_count = len(db.get_training_samples_v2(split='train'))
-        use_pregenerated = v2_count > 0
-        logger.info(f"Auto-detected use_pregenerated_samples={use_pregenerated} (v2 has {v2_count} samples)")
+    sample_count = len(db.get_samples(split='train'))
+    logger.info(
+        f"Using samples table for training (train split has {sample_count} samples)"
+    )
     
     logger.info("=" * 60)
     logger.info("VIDEO CLASSIFIER TRAINING (AttentionFusion)")
@@ -161,7 +143,7 @@ def train_gated_fusion(**context):
     logger.info(f"Fusion dim: {d_fused}")
     logger.info(f"Attn heads: {num_heads}")
     logger.info(f"Attn layers: {num_layers}")
-    logger.info(f"Pre-generated samples: {use_pregenerated}")
+    logger.info("Samples source: samples")
     logger.info("=" * 60)
     
     # Train
@@ -177,7 +159,6 @@ def train_gated_fusion(**context):
             d_fused=d_fused,
             num_heads=num_heads,
             num_layers=num_layers,
-            use_pregenerated_samples=use_pregenerated
         )
         
         logger.info("✅ Training completed!")
@@ -202,12 +183,10 @@ def train_attention_fusion(**context):
     batch_size = int(conf.get('batch_size', 8))
     learning_rate = float(conf.get('learning_rate', 5e-5))
     
-    # Auto-detect pregenerated samples
-    use_pregenerated = conf.get('use_pregenerated_samples', None)
-    if use_pregenerated is None:
-        v2_count = len(db.get_training_samples_v2(split='train'))
-        use_pregenerated = v2_count > 0
-        logger.info(f"Auto-detected use_pregenerated_samples={use_pregenerated} (v2 has {v2_count} samples)")
+    sample_count = len(db.get_samples(split='train'))
+    logger.info(
+        f"Using samples table for training (train split has {sample_count} samples)"
+    )
     
     logger.info("=" * 80)
     logger.info("TRAINING WITH ATTENTION FUSION (Powerful)")
@@ -216,7 +195,7 @@ def train_attention_fusion(**context):
     logger.info(f"Epochs: {epochs}")
     logger.info(f"Batch size: {batch_size}")
     logger.info(f"Learning rate: {learning_rate}")
-    logger.info(f"Pre-generated samples: {use_pregenerated}")
+    logger.info("Samples source: samples")
     logger.info("=" * 80)
     
     # Check GPU availability
@@ -233,7 +212,6 @@ def train_attention_fusion(**context):
             batch_size=batch_size,
             learning_rate=learning_rate,
             device=device,
-            use_pregenerated_samples=use_pregenerated
         )
         
         logger.info("✅ Attention fusion training completed successfully!")
@@ -407,4 +385,3 @@ with DAG(
     task_decide >> [task_train_gated, task_train_attention]
     [task_train_gated, task_train_attention] >> task_join
     task_join >> task_validate >> task_fusion_config >> task_summary
-

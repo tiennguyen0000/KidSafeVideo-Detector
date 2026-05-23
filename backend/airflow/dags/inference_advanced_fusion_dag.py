@@ -124,19 +124,17 @@ def process_inference_batch(**context):
     # =========================================================================
     # Collect tasks from PostgreSQL (videos with status='pending')
     # =========================================================================
-    logger.info(f"Scanning PostgreSQL for videos with status='pending'...")
+    logger.info("Scanning PostgreSQL for videos with status='pending_to_inference'...")
     
     # Debug: Check videos with pending status
-    debug_query = "SELECT COUNT(*) as count FROM videos WHERE status_preprocess = 'pending_to_inference'"
-    debug_result = db.execute(debug_query, fetch=True)
-    if debug_result:
-        logger.info(f"Debug: Found {debug_result[0].get('count', 0)} videos with status='pending' in videos table")
+    debug_count = db.count_videos_by_status('pending_to_inference')
+    logger.info(f"Debug: Found {debug_count} videos with status='pending_to_inference' in videos_meta")
     
     # Debug: Check inference samples
-    debug_samples_query = "SELECT COUNT(*) as count FROM training_samples_v2 WHERE split = 'inference'"
+    debug_samples_query = "SELECT COUNT(*) as count FROM samples WHERE split = 'inference'"
     debug_samples_result = db.execute(debug_samples_query, fetch=True)
     if debug_samples_result:
-        logger.info(f"Debug: Found {debug_samples_result[0].get('count', 0)} inference samples in training_samples_v2")
+        logger.info(f"Debug: Found {debug_samples_result[0].get('count', 0)} inference samples in samples")
     
     videos = db.get_videos_pending(limit=batch_size)
     
@@ -144,7 +142,7 @@ def process_inference_batch(**context):
         logger.warning("No videos pending inference found by get_videos_pending()")
         logger.info("This could mean:")
         logger.info("  1. Videos don't have status='pending'")
-        logger.info("  2. Videos don't have inference samples in training_samples_v2")
+        logger.info("  2. Videos don't have inference samples in samples")
         logger.info("  3. Preprocessing hasn't completed yet")
         return {'processed': 0, 'failed': 0, 'mode': mode}
     
@@ -325,13 +323,8 @@ def process_inference_batch(**context):
     # =========================================================================
     # CHECK FOR MORE PENDING VIDEOS AND TRIGGER ANOTHER RUN
     # =========================================================================
-    remaining_query = """
-        SELECT COUNT(*) as count FROM videos 
-        WHERE status_preprocess = 'pending'
-    """
     try:
-        result = db.execute(remaining_query, fetch=True)
-        remaining_count = result[0]['count'] if result else 0
+        remaining_count = db.count_videos_by_status('pending_to_inference')
         
         if remaining_count > 0:
             logger.info(f"⚠️  Still {remaining_count} videos pending inference. Triggering another run...")

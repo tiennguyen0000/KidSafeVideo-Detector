@@ -1,0 +1,192 @@
+KidSafeVideo Detector - Giai thich he thong phan tan
+====================================================
+
+1. Tong quan
+He thong nay khong chi co 1 kieu phan tan. Repo hien tai cho thay nhieu lop phan tan khac nhau:
+- phan tan theo service/container
+- phan tan theo workflow va task
+- phan tan theo queue/event
+- phan tan theo du lieu/database
+- phan tan theo storage
+- phan tan theo compute/train/inference
+
+Quan trong:
+- Khong phai tat ca cac lop nay deu bat mac dinh cung luc.
+- Mot so lop dang dung san trong stack chinh.
+- Mot so lop la tuy chon mo rong, da co code/cau hinh de bat them.
+
+2. Phan tan theo service/container
+Day la lop phan tan co san ro nhat trong `docker-compose.yml`.
+He thong tach thanh nhieu service doc lap:
+- `frontend`: giao dien React
+- `api`: FastAPI de nhan request va tra ket qua
+- `airflow`: dieu phoi pipeline
+- `postgres`: database giao dich/chia se trang thai
+- `minio`: object storage luu video, frame, artifact
+- `zookeeper` va `kafka`: hang doi message
+
+Y nghia:
+- Moi thanh phan chay o container rieng.
+- Service co the restart, scale, thay doi doc lap nhau.
+- API khong can thuc hien tac vu nang; no chi trigger pipeline va doc ket qua.
+
+3. Phan tan theo workflow va task
+He thong phan tan xu ly bang Airflow DAG.
+Thay vi 1 process chay tu dau den cuoi, no tach thanh nhieu workflow:
+- `data_ingestion_dag`
+- `preprocessing_dag`
+- `inference_advanced_fusion_dag`
+- `training_advanced_fusion_dag`
+- `video_search_dag`
+- `data_cleanup_dag`
+
+Cach phan tan nay the hien o 2 muc:
+- Phan tan theo giai doan: ingest -> preprocess -> inference/train
+- Phan tan theo nhanh task: trong preprocessing co cac nhanh planning/creation/trigger co the chay song song
+
+Y nghia:
+- Moi DAG la 1 pipeline rieng.
+- Moi task trong DAG co the retry, theo doi, ghi log va trigger task/DAG khac.
+- He thong phu hop cho xu ly bat dong bo va workload dai.
+
+4. Phan tan theo queue/event
+Repo hien tai dung 2 kieu giao tiep bat dong bo:
+
+4.1. Kafka
+- Kafka duoc dung cho cac queue xu ly inference va training.
+- Day la lop event streaming/message queue giup tach producer va consumer.
+- Nhieu worker co the doc tu cung topic de tang thong luong.
+
+4.2. Database cache xuyen container
+- Search result khong dung in-memory cache.
+- Repo chu dong luu search result vao Postgres vi bo nho RAM cuc bo khong chia se giua `api` va `airflow`.
+- Nghia la ngay ca cache tam cung da duoc "phan tan" theo kieu shared state giua container.
+
+Y nghia:
+- API co the trigger xong roi tra ve ngay.
+- Worker xu ly sau.
+- Frontend poll lai ket qua.
+
+5. Phan tan theo du lieu/database
+Day la lop phan tan nang nhat, nhung la tuy chon mo rong.
+
+5.1. Kieu mac dinh
+- `docker-compose.yml` dung 1 PostgreSQL node.
+- Day la kieu tap trung, chua phan manh shard.
+
+5.2. Kieu mo rong Citus
+Repo co san `docker-compose.citus.yml` de mo rong thanh cluster:
+- 1 coordinator
+- 4 worker nodes
+
+Voi Citus, he thong ap dung nhieu chien luoc phan tan du lieu:
+
+5.2.1. Horizontal sharding
+- Bang nhu `videos_meta`, `videos_content`, `training_samples_v2`, `predictions` duoc phan bo theo khoa nhu `video_id`.
+- `training_metrics`, `gate_weights` va mot so bang lien quan model duoc phan bo theo `model_id`.
+
+Y nghia:
+- Du lieu duoc chia ngang thanh shard.
+- Nhieu worker database co the cung giai quyet truy van.
+
+5.2.2. Co-location
+- Nhieu bang duoc dat cung shard key de join local.
+- Vi du `training_samples_v2` va `videos_meta` cung dua tren `video_id`.
+
+Y nghia:
+- Join co the xay ra tren cung node worker.
+- Giam network hop giua cac node database.
+
+5.2.3. Reference table replication
+- Bang nho va dung chung nhu `fusion_config`, `model_registry`, `search_results` duoc replicate.
+
+Y nghia:
+- Moi worker deu co ban sao.
+- Truy van doc du lieu cau hinh nhanh hon va it phu thuoc coordinator.
+
+5.2.4. Vertical fragmentation
+Schema Citus tach du lieu video thanh:
+- `videos_meta`: metadata nhe, truy cap thuong xuyen
+- `videos_content`: transcript, title, storage_path, noi dung nang
+
+Y nghia:
+- Query thong thuong khong phai keo transcript lon.
+- Giam I/O va toi uu truy van.
+
+5.2.5. Connection pooling va local cache cho worker train
+`backend/common/io/citus_client.py` cho thay huong toi uu cho worker:
+- pool connection
+- cache local `fusion_config`
+- cache local `model_registry`
+- batch write
+
+Y nghia:
+- Giam round-trip den coordinator.
+- Phu hop khi train/inference phan tan.
+
+6. Phan tan theo storage
+MinIO dong vai tro object storage tach khoi Postgres.
+He thong khong nhet tat ca frame/video/model vao DB.
+Thay vao do:
+- metadata va trang thai de trong DB
+- object lon de trong MinIO
+
+Y nghia:
+- Tach "control plane" va "data plane"
+- Scale luu tru object rieng voi relational database
+- Ho tro chia se artifact cho nhieu worker
+
+7. Phan tan theo compute
+Repo cho thay 2 huong compute phan tan/ song song.
+
+7.1. Spark
+Co san module `backend/common/spark/*` va inference DAG co nhanh dung Spark.
+Spark duoc dung cho:
+- batch inference song song
+- phan chia sample theo partition
+- xu ly trong `mapPartitions`
+
+Luu y:
+- Mac dinh repo dang dat `SPARK_MASTER=local[*]`, nghia la van co tinh song song nhung tren 1 may.
+- Neu doi `SPARK_MASTER` sang cluster Spark that, he thong se tro thanh phan tan theo compute qua nhieu node.
+
+7.2. Ray
+Repo co package `ray[data]`, co `citus_client.py`, va training pipeline co dau hieu ho tro duong train phan tan bang Ray.
+
+Luu y:
+- Day la nang luc mo rong/du phong rat ro.
+- Trong codebase hien tai, Ray co ve la huong nang cao hoac optional, khong phai luong mac dinh don gian nhat.
+
+8. Co bao nhieu kieu trien khai phan tan?
+Co the nhin he thong nay theo 4 muc:
+
+Muc 1. Tach service nhung DB van don node
+- Dung `docker-compose.yml`
+- Da la he thong phan tan o muc microservice
+
+Muc 2. Tach service + xu ly bat dong bo
+- `docker-compose.yml` + Airflow + Kafka + MinIO
+- Day la dang hoat dong phan tan theo workflow, queue va storage
+
+Muc 3. Them phan tan du lieu
+- `docker-compose.yml` + `docker-compose.citus.yml`
+- Luc nay database thanh cluster Citus co shard/replica logic
+
+Muc 4. Them phan tan compute
+- Bat Spark theo cluster that
+- Hoac mo rong duong training/inference bang Ray
+- Luc nay ca du lieu lan tinh toan deu phan tan
+
+9. Ket luan ngan
+Neu hoi "he thong nay phan tan nhu the nao?" thi cau tra loi dung nhat la:
+- Hien tai no chac chan da phan tan theo microservice, workflow va giao tiep bat dong bo.
+- No da co san thiet ke de phan tan du lieu bang Citus.
+- No da co san huong phan tan tinh toan bang Spark, va mot phan ha tang cho Ray.
+
+Noi ngan gon:
+- service phan tan
+- task phan tan
+- queue phan tan
+- data co the shard
+- storage tach rieng
+- compute co the scale len cluster

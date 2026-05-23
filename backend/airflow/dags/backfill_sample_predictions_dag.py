@@ -149,9 +149,9 @@ def backfill_sample_predictions(**context):
             model.eval()
             
             # Get samples
-            train_samples = db.get_training_samples_v2(split='train')
-            val_samples = db.get_training_samples_v2(split='val')
-            test_samples = db.get_training_samples_v2(split='test')
+            train_samples = db.get_samples(split='train')
+            val_samples = db.get_samples(split='val')
+            test_samples = db.get_samples(split='test')
             
             print(f"  Samples: train={len(train_samples)}, val={len(val_samples)}, test={len(test_samples)}")
             

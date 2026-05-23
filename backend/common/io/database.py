@@ -1,10 +1,28 @@
 """Database client for Postgres."""
 import os
+from contextlib import contextmanager
 from datetime import datetime
+from typing import List, Dict, Any, Optional
+
 import psycopg2
 from psycopg2.extras import RealDictCursor, Json
-from typing import List, Dict, Any, Optional
-from contextlib import contextmanager
+
+VIDEO_SELECT_FIELDS = """
+    vm.video_id,
+    vm.filename,
+    vm.label,
+    vc.title,
+    vc.transcript,
+    vc.storage_path,
+    vm.status_preprocess,
+    vm.created_at,
+    GREATEST(vm.updated_at, COALESCE(vc.updated_at, vm.updated_at)) AS updated_at
+"""
+
+VIDEO_FROM_CLAUSE = """
+    FROM videos_meta vm
+    LEFT JOIN videos_content vc ON vm.video_id = vc.video_id
+"""
 
 
 class DatabaseClient:
@@ -63,24 +81,48 @@ class DatabaseClient:
     def upsert_video(self, video_id: str, filename: str, label: str, 
                      transcript: Optional[str] = None, storage_path: Optional[str] = None,
                      title: Optional[str] = None) -> None:
-        """Insert or update video record."""
-        query = """
-            INSERT INTO videos (video_id, filename, label, title, transcript, storage_path, status_preprocess)
-            VALUES (%s, %s, %s, %s, %s, %s, 'pending')
-            ON CONFLICT (video_id) DO UPDATE
-            SET filename = EXCLUDED.filename,
-                label = EXCLUDED.label,
-                title = EXCLUDED.title,
-                transcript = EXCLUDED.transcript,
-                storage_path = COALESCE(EXCLUDED.storage_path, videos.storage_path),
-                status_preprocess = CASE 
-                    WHEN EXCLUDED.storage_path IS NOT NULL AND videos.storage_path IS NULL 
-                    THEN 'pending'  -- New upload, reset to pending
-                    ELSE videos.status_preprocess  -- Keep existing status
-                END,
-                updated_at = CURRENT_TIMESTAMP
-        """
-        self.execute(query, (video_id, filename, label, title, transcript, storage_path))
+        """Insert or update a training video in the Citus schema."""
+        with self.cursor() as cur:
+            cur.execute(
+                """
+                SELECT vm.status_preprocess, vc.storage_path
+                FROM videos_meta vm
+                LEFT JOIN videos_content vc ON vm.video_id = vc.video_id
+                WHERE vm.video_id = %s
+                """,
+                (video_id,),
+            )
+            existing = cur.fetchone()
+            current_status = existing['status_preprocess'] if existing else 'pending'
+            current_storage_path = existing['storage_path'] if existing else None
+            next_status = (
+                'pending'
+                if not existing or (storage_path is not None and not current_storage_path)
+                else current_status
+            )
+
+            cur.execute(
+                """
+                INSERT INTO videos_meta (video_id, filename, label, status_preprocess)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (video_id) DO UPDATE
+                SET filename = EXCLUDED.filename,
+                    label = EXCLUDED.label,
+                    status_preprocess = EXCLUDED.status_preprocess
+                """,
+                (video_id, filename, label, next_status),
+            )
+            cur.execute(
+                """
+                INSERT INTO videos_content (video_id, title, transcript, storage_path)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (video_id) DO UPDATE
+                SET title = EXCLUDED.title,
+                    transcript = EXCLUDED.transcript,
+                    storage_path = COALESCE(EXCLUDED.storage_path, videos_content.storage_path)
+                """,
+                (video_id, title, transcript, storage_path),
+            )
     
     def upsert_video_for_inference(self, video_id: str, filename: str, storage_path: str, title: str = None) -> None:
         """
@@ -89,41 +131,85 @@ class DatabaseClient:
         
         These videos will NOT be added to training samples.
         """
-        query = """
-            INSERT INTO videos (video_id, filename, label, title, storage_path, status_preprocess)
-            VALUES (%s, %s, NULL, %s, %s, 'pending')
-            ON CONFLICT (video_id) DO UPDATE
-            SET filename = COALESCE(EXCLUDED.filename, videos.filename),
-                title = COALESCE(EXCLUDED.title, videos.title),
-                storage_path = COALESCE(EXCLUDED.storage_path, videos.storage_path),
-                status_preprocess = CASE 
-                    WHEN videos.label IS NULL THEN 'pending'  -- Keep pending for inference-only
-                    ELSE videos.status_preprocess
-                END,
-                updated_at = CURRENT_TIMESTAMP
-        """
-        self.execute(query, (video_id, filename, title, storage_path))
+        with self.cursor() as cur:
+            cur.execute(
+                """
+                SELECT status_preprocess, label
+                FROM videos_meta
+                WHERE video_id = %s
+                """,
+                (video_id,),
+            )
+            existing = cur.fetchone()
+            current_status = existing['status_preprocess'] if existing else 'pending'
+            existing_label = existing['label'] if existing else None
+            next_status = 'pending' if not existing or existing_label is None else current_status
+
+            cur.execute(
+                """
+                INSERT INTO videos_meta (video_id, filename, label, status_preprocess)
+                VALUES (%s, %s, NULL, %s)
+                ON CONFLICT (video_id) DO UPDATE
+                SET filename = COALESCE(EXCLUDED.filename, videos_meta.filename),
+                    status_preprocess = %s
+                """,
+                (video_id, filename, next_status, next_status),
+            )
+            cur.execute(
+                """
+                INSERT INTO videos_content (video_id, title, storage_path)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (video_id) DO UPDATE
+                SET title = COALESCE(EXCLUDED.title, videos_content.title),
+                    storage_path = COALESCE(EXCLUDED.storage_path, videos_content.storage_path)
+                """,
+                (video_id, title, storage_path),
+            )
     
     def get_video(self, video_id: str) -> Optional[Dict]:
         """Get video by ID."""
-        query = "SELECT * FROM videos WHERE video_id = %s"
+        query = f"""
+            SELECT {VIDEO_SELECT_FIELDS}
+            {VIDEO_FROM_CLAUSE}
+            WHERE vm.video_id = %s
+        """
         results = self.execute(query, (video_id,), fetch=True)
         return results[0] if results else None
     
     def get_videos_by_status(self, status: str, limit: int = 100) -> List[Dict]:
         """Get videos by preprocessing status."""
-        query = """
-            SELECT * FROM videos 
-            WHERE status_preprocess = %s 
-            ORDER BY created_at ASC
+        query = f"""
+            SELECT {VIDEO_SELECT_FIELDS}
+            {VIDEO_FROM_CLAUSE}
+            WHERE vm.status_preprocess = %s 
+            ORDER BY vm.created_at ASC
             LIMIT %s 
         """
-        ## can nhac bo limit
-        return self.execute(query, (status, limit), fetch=True)
+        return self.execute(query, (status, limit), fetch=True) or []
+
+    def get_recent_videos_by_status(self, status: str, hours: int = 2, limit: int = 100) -> List[Dict]:
+        """Get videos by status that were created or updated recently."""
+        query = f"""
+            SELECT {VIDEO_SELECT_FIELDS}
+            {VIDEO_FROM_CLAUSE}
+            WHERE vm.status_preprocess = %s
+              AND (
+                  vm.created_at >= NOW() - (%s * INTERVAL '1 hour')
+                  OR vm.updated_at >= NOW() - (%s * INTERVAL '1 hour')
+                  OR COALESCE(vc.updated_at, vm.updated_at) >= NOW() - (%s * INTERVAL '1 hour')
+              )
+            ORDER BY vm.created_at DESC
+            LIMIT %s
+        """
+        return self.execute(query, (status, hours, hours, hours, limit), fetch=True) or []
     
     def update_video_status(self, video_id: str, status: str) -> None:
         """Update video preprocessing status."""
-        query = "UPDATE videos SET status_preprocess = %s, updated_at = CURRENT_TIMESTAMP WHERE video_id = %s"
+        query = """
+            UPDATE videos_meta
+            SET status_preprocess = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE video_id = %s
+        """
         self.execute(query, (status, video_id))
     
     def get_videos_pending(self, limit: int = 100) -> List[Dict]:
@@ -132,23 +218,39 @@ class DatabaseClient:
         
         Returns videos that:
         - Have status_preprocess = 'pending'
-        - Have inference samples in training_samples_v2 (split='inference')
+        - Have inference samples in samples (split='inference')
         """
         query = """
-            SELECT v.*, s.sample_id
-            FROM videos v
-            INNER JOIN training_samples_v2 s ON v.video_id = s.video_id
-            WHERE v.status_preprocess = 'pending_to_inference'
+            SELECT
+                vm.video_id,
+                vm.filename,
+                vm.label,
+                vc.title,
+                vc.transcript,
+                vc.storage_path,
+                vm.status_preprocess,
+                vm.created_at,
+                GREATEST(vm.updated_at, COALESCE(vc.updated_at, vm.updated_at)) AS updated_at,
+                s.sample_id
+            FROM videos_meta vm
+            LEFT JOIN videos_content vc ON vm.video_id = vc.video_id
+            INNER JOIN samples s ON vm.video_id = s.video_id
+            WHERE vm.status_preprocess = 'pending_to_inference'
               AND s.split = 'inference'
-            ORDER BY v.created_at ASC
+            ORDER BY vm.created_at ASC
             LIMIT %s
         """
         return self.execute(query, (limit,), fetch=True) or []
     
     def update_video_transcript(self, video_id: str, transcript: str) -> None:
         """Update video transcript."""
-        query = "UPDATE videos SET transcript = %s WHERE video_id = %s"
-        self.execute(query, (transcript, video_id))
+        query = """
+            INSERT INTO videos_content (video_id, transcript)
+            VALUES (%s, %s)
+            ON CONFLICT (video_id) DO UPDATE
+            SET transcript = EXCLUDED.transcript
+        """
+        self.execute(query, (video_id, transcript))
     
     def upsert_video_preprocess(self, video_id: str, **kwargs) -> None:
         """Insert or update video preprocessing record."""
@@ -161,7 +263,7 @@ class DatabaseClient:
             INSERT INTO video_preprocess (video_id, {', '.join(fields)})
             VALUES (%s, {', '.join(['%s'] * len(fields))})
             ON CONFLICT (video_id) DO UPDATE
-            SET {set_clause}, updated_at = CURRENT_TIMESTAMP
+            SET {set_clause}
         """
         self.execute(query, tuple([video_id] + values))
     
@@ -170,33 +272,6 @@ class DatabaseClient:
         query = "SELECT * FROM video_preprocess WHERE video_id = %s"
         results = self.execute(query, (video_id,), fetch=True)
         return results[0] if results else None
-    
-    def insert_training_sample(self, video_id: str, label: str, frame_indices: List[int],
-                               transcript_available: bool, mode_ready: str, split: str = 'train') -> None:
-        """Insert training sample record."""
-        query = """
-            INSERT INTO training_samples (video_id, label, frame_indices, transcript_available, mode_ready, split)
-            VALUES (%s, %s, %s, %s, %s, %s)
-        """
-        self.execute(query, (video_id, label, Json(frame_indices), transcript_available, mode_ready, split))
-    
-    def get_training_samples(self, split: str = None, mode: str = None) -> List[Dict]:
-        """Get training samples."""
-        conditions = []
-        params = []
-        
-        if split:
-            conditions.append("split = %s")
-            params.append(split)
-        
-        if mode:
-            conditions.append("mode_ready = %s")
-            params.append(mode)
-        
-        where_clause = "WHERE " + " AND ".join(conditions) if conditions else ""
-        query = f"SELECT * FROM training_samples {where_clause} ORDER BY id"
-        
-        return self.execute(query, tuple(params) if params else None, fetch=True)
     
     def get_fusion_config(self, mode: str) -> Dict[str, Dict[str, float]]:
         """Get fusion weights for a mode."""
@@ -377,14 +452,18 @@ class DatabaseClient:
     def get_statistics(self) -> Dict[str, Any]:
         """Get overall statistics."""
         stats = {}
+
+        query = "SELECT COUNT(*) as count FROM videos_meta"
+        video_count = self.execute(query, fetch=True)
+        stats['total_videos'] = video_count[0]['count'] if video_count else 0
         
         # Count videos by status
-        query = "SELECT status_preprocess, COUNT(*) as count FROM videos GROUP BY status_preprocess"
+        query = "SELECT status_preprocess, COUNT(*) as count FROM videos_meta GROUP BY status_preprocess"
         status_counts = self.execute(query, fetch=True)
         stats['videos_by_status'] = {row['status_preprocess']: row['count'] for row in status_counts}
         
         # Count videos by label
-        query = "SELECT label, COUNT(*) as count FROM videos GROUP BY label"
+        query = "SELECT label, COUNT(*) as count FROM videos_meta GROUP BY label"
         label_counts = self.execute(query, fetch=True)
         stats['videos_by_label'] = {row['label']: row['count'] for row in label_counts}
         
@@ -395,39 +474,48 @@ class DatabaseClient:
         
         return stats
 
+    def count_videos_by_status(self, status: str) -> int:
+        """Count videos with a given preprocessing status."""
+        result = self.execute(
+            "SELECT COUNT(*) AS count FROM videos_meta WHERE status_preprocess = %s",
+            (status,),
+            fetch=True,
+        ) or []
+        return result[0]['count'] if result else 0
+
     # ========================================================================
-    # TRAINING SAMPLES V2 (Pre-generated with augmentation)
+    # VIDEO SAMPLES (Pre-generated multimodal samples)
     # ========================================================================
-    def upsert_samples(self, sample_id: str, video_id: str, label: str,
-                        augment_idx: int, selected_frames: str, selected_chunks: str) -> None:
-        """Insert pre-generated training sample."""
+    def upsert_sample(self, sample_id: str, video_id: str, label: str,
+                      augment_idx: int, selected_frames: str, selected_chunks: str) -> None:
+        """Insert or update a sample record."""
         query = """
-            INSERT INTO training_samples_v2 
+            INSERT INTO samples
             (sample_id, video_id, label, augment_idx, selected_frames, selected_chunks)
             VALUES (%s, %s, %s, %s, %s, %s)
-            ON CONFLICT (sample_id) DO UPDATE
+            ON CONFLICT (sample_id, video_id) DO UPDATE
             SET label = EXCLUDED.label,
+                augment_idx = EXCLUDED.augment_idx,
                 selected_frames = EXCLUDED.selected_frames,
-                selected_chunks = EXCLUDED.selected_chunks,
-                updated_at = CURRENT_TIMESTAMP
+                selected_chunks = EXCLUDED.selected_chunks
         """
         self.execute(query, (sample_id, video_id, label, augment_idx, selected_frames, selected_chunks))
     
     
-    def get_training_samples_v2(self, split: str) -> List[Dict]:
-        """Get v2 training samples by split."""
+    def get_samples(self, split: str) -> List[Dict]:
+        """Get samples by split."""
         query = """
-            SELECT * FROM training_samples_v2 WHERE split = %s
+            SELECT * FROM samples WHERE split = %s
         """
         return self.execute(query, (split,), fetch=True) or []
     
-    def update_sample_split_v2(self, sample_id: str, split: str) -> None:
-        """Update split for a v2 sample."""
+    def update_sample_split(self, sample_id: str, video_id: str, split: str) -> None:
+        """Update split for a specific sample."""
         query = """
-            UPDATE training_samples_v2 SET split = %s, updated_at = CURRENT_TIMESTAMP
-            WHERE sample_id = %s
+            UPDATE samples SET split = %s, updated_at = CURRENT_TIMESTAMP
+            WHERE sample_id = %s AND video_id = %s
         """
-        self.execute(query, (split, sample_id))
+        self.execute(query, (split, sample_id, video_id))
 
     # ========================================================================
     # SAMPLE PREDICTIONS (Per-sample predictions for error analysis)
@@ -514,7 +602,8 @@ class DatabaseClient:
     def save_gate_weights(self, model_id: int, gate_weights: Dict, split: str = 'val') -> None:
         """Save gate weights analysis for a model.
         
-        Stores the gate weights in the model's metrics JSON field.
+        Stores gate weights both in the dedicated `gate_weights` table and in
+        the model's metrics JSON for lightweight API access.
         
         Args:
             model_id: ID of the model
@@ -530,11 +619,15 @@ class DatabaseClient:
         
         current_metrics = result[0].get('metrics') or {}
         
+        analyzed_at = datetime.now()
+
         # Add gate weights to metrics
-        current_metrics['gate_weights'] = {
-            split: gate_weights,
-            'analyzed_at': datetime.now().isoformat()
-        }
+        existing_gate_weights = current_metrics.get('gate_weights') or {}
+        if not isinstance(existing_gate_weights, dict):
+            existing_gate_weights = {}
+        existing_gate_weights[split] = gate_weights
+        existing_gate_weights['analyzed_at'] = analyzed_at.isoformat()
+        current_metrics['gate_weights'] = existing_gate_weights
         
         # Update metrics
         update_query = """
@@ -543,6 +636,15 @@ class DatabaseClient:
             WHERE id = %s
         """
         self.execute(update_query, (Json(current_metrics), model_id))
+
+        upsert_query = """
+            INSERT INTO gate_weights (model_id, split, gate_weights_data, created_at)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (model_id, split) DO UPDATE
+            SET gate_weights_data = EXCLUDED.gate_weights_data,
+                created_at = EXCLUDED.created_at
+        """
+        self.execute(upsert_query, (model_id, split, Json(gate_weights), analyzed_at))
     
     def get_gate_weights(self, model_id: int) -> Optional[Dict]:
         """Get gate weights analysis for a model.
@@ -550,6 +652,23 @@ class DatabaseClient:
         Returns:
             Dict with gate weights data or None if not available
         """
+        query = """
+            SELECT split, gate_weights_data, created_at
+            FROM gate_weights
+            WHERE model_id = %s
+            ORDER BY created_at DESC
+        """
+        rows = self.execute(query, (model_id,), fetch=True) or []
+
+        if rows:
+            gate_weights: Dict[str, Any] = {}
+            latest_created_at = rows[0].get('created_at')
+            for row in rows:
+                gate_weights[row['split']] = row['gate_weights_data']
+            if latest_created_at:
+                gate_weights['analyzed_at'] = latest_created_at.isoformat()
+            return gate_weights
+
         query = "SELECT metrics FROM model_registry WHERE id = %s"
         result = self.execute(query, (model_id,), fetch=True)
         

@@ -8,11 +8,11 @@ This script:
 4. Clears Kafka topics (optional)
 
 Tables to clean (per-video records):
-- videos (main table, video_id = link from CSV)
-- video_preprocess (FK → videos, ON DELETE CASCADE)
-- training_samples (FK → videos, ON DELETE CASCADE)
-- training_samples_v2 (FK → videos, ON DELETE CASCADE)
-- predictions (FK → videos, ON DELETE CASCADE)
+- videos_meta (main distributed metadata table, video_id = link from CSV)
+- videos_content (heavy content table, ON DELETE CASCADE from videos_meta)
+- video_preprocess (FK → videos_meta, ON DELETE CASCADE)
+- samples (FK → videos_meta, ON DELETE CASCADE)
+- predictions (FK → videos_meta, ON DELETE CASCADE)
 
 Tables NOT cleaned (not per-video or handled by CASCADE):
 - fusion_config (global config)
@@ -96,10 +96,10 @@ def backup_database(backup_dir: Path) -> dict:
     backup_dir.mkdir(parents=True, exist_ok=True)
     
     tables_to_backup = [
-        'videos',
+        'videos_meta',
+        'videos_content',
         'video_preprocess',
-        'training_samples',
-        'training_samples_v2',
+        'samples',
         'predictions',
         'sample_predictions',
         'fusion_config',
@@ -132,7 +132,7 @@ def backup_database(backup_dir: Path) -> dict:
 
 def get_invalid_video_ids(valid_urls: set) -> list:
     """Get list of video_ids that are NOT in labels.csv."""
-    query = "SELECT video_id FROM videos"
+    query = "SELECT video_id FROM videos_meta"
     all_videos = db.execute(query, fetch=True) or []
     
     invalid_ids = []
@@ -201,17 +201,17 @@ def clean_database(valid_urls: set, dry_run: bool = False):
             logger.info(f"  ... and {len(invalid_ids) - 10} more")
         return
     
-    # First, clean sample_predictions that reference training_samples_v2
-    # (since sample_predictions.sample_id → training_samples_v2.sample_id is not CASCADE)
+    # First, clean sample_predictions that reference samples
+    # (since sample_predictions.sample_id → samples.sample_id is not CASCADE)
     logger.info("\n--- Cleaning sample_predictions (linked via sample_id) ---")
     try:
-        # Get sample_ids from training_samples_v2 that will be deleted
+        # Get sample_ids from samples that will be deleted
         if invalid_ids:
             placeholders = ','.join(['%s'] * len(invalid_ids))
             query = f"""
                 DELETE FROM sample_predictions
                 WHERE sample_id IN (
-                    SELECT sample_id FROM training_samples_v2 
+                    SELECT sample_id FROM samples
                     WHERE video_id IN ({placeholders})
                 )
             """
@@ -221,14 +221,14 @@ def clean_database(valid_urls: set, dry_run: bool = False):
         logger.warning(f"⚠️  Error cleaning sample_predictions: {e}")
     
     # Clean tables in order (children first to avoid FK constraint errors)
-    # Note: With ON DELETE CASCADE, we only need to delete from 'videos'
+    # Note: With ON DELETE CASCADE, we only need to delete from 'videos_meta'
     # but doing explicit deletes gives us better logging
     tables_to_clean = [
         ('predictions', 'video_id'),
-        ('training_samples_v2', 'video_id'),
-        ('training_samples', 'video_id'),
+        ('samples', 'video_id'),
         ('video_preprocess', 'video_id'),
-        ('videos', 'video_id'),
+        ('videos_content', 'video_id'),
+        ('videos_meta', 'video_id'),
     ]
     
     total_deleted = 0
@@ -302,10 +302,10 @@ def show_database_stats():
     logger.info("\n--- Database Statistics ---")
     
     tables = [
-        'videos',
+        'videos_meta',
+        'videos_content',
         'video_preprocess',
-        'training_samples',
-        'training_samples_v2',
+        'samples',
         'predictions',
         'sample_predictions',
         'model_registry',

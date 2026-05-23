@@ -69,6 +69,9 @@ def run_ingestion(**context):
     results = ingestion.ingest_all()
     
     logger.info(f"Ingestion completed: {results}")
+
+    if results.get("total", 0) > 0 and results.get("success", 0) == 0:
+        raise ValueError(f"Ingestion failed for all {results['total']} videos")
     
     # Store results for downstream tasks
     context["ti"].xcom_push(key="ingestion_results", value=results)
@@ -164,6 +167,9 @@ def ingest_from_youtube_search(**context):
         "ingested": download_results.get("ingested", 0),
         "failed": download_results.get("failed", 0),
     }
+
+    if results["new_videos"] > 0 and results["ingested"] == 0:
+        raise ValueError(f"Could not ingest any of the {results['new_videos']} new videos")
     
     # Store results
     context["ti"].xcom_push(key="ingestion_results", value=results)
@@ -206,7 +212,7 @@ def _queue_preprocessed_videos(preprocessed_videos: list) -> int:
     for v in preprocessed_videos:
         video_url = v["video_url"]
         samples = db.execute(
-            "SELECT sample_id FROM training_samples_v2 WHERE video_id = %s AND split = 'inference'",
+            "SELECT sample_id FROM samples WHERE video_id = %s AND split = 'inference'",
             (video_url,),
             fetch=True
         ) or []

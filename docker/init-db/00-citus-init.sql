@@ -13,14 +13,38 @@ CREATE SCHEMA IF NOT EXISTS citus_management;
 -- WORKER NODE REGISTRATION
 -- ============================================================================
 
--- Add 4 worker nodes
-SELECT * from citus_add_node('postgres_worker_1', 5432);
-SELECT * from citus_add_node('postgres_worker_2', 5432);
-SELECT * from citus_add_node('postgres_worker_3', 5432);
-SELECT * from citus_add_node('postgres_worker_4', 5432);
+DO $$
+DECLARE
+    worker_name TEXT;
+    workers TEXT[] := ARRAY[
+        'postgres_worker_1',
+        'postgres_worker_2',
+        'postgres_worker_3',
+        'postgres_worker_4'
+    ];
+    attempt_count INTEGER;
+BEGIN
+    FOREACH worker_name IN ARRAY workers
+    LOOP
+        attempt_count := 0;
 
--- Wait for nodes to be available
-SELECT pg_sleep(2);
+        LOOP
+            BEGIN
+                PERFORM citus_add_node(worker_name, 5432);
+                EXIT;
+            EXCEPTION
+                WHEN OTHERS THEN
+                    attempt_count := attempt_count + 1;
+                    IF attempt_count >= 30 THEN
+                        RAISE EXCEPTION 'Could not register worker % after % attempts: %',
+                            worker_name, attempt_count, SQLERRM;
+                    END IF;
+                    PERFORM pg_sleep(2);
+            END;
+        END LOOP;
+    END LOOP;
+END;
+$$;
 
 -- ============================================================================
 -- VERIFY WORKER REGISTRATION

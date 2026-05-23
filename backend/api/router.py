@@ -205,7 +205,7 @@ async def get_search_results(dag_run_id: str):
     try:
         # Query database for cached results (cross-container via PostgreSQL)
         results = queue.get_search_results(dag_run_id)
-        if results:
+        if results is not None:
             return {"status": "completed", "videos": results}
         
         return {"status": "pending", "message": "Search still in progress"}
@@ -283,7 +283,7 @@ async def run_inference_batch(request: InferenceBatchRequest):
                     else:
                         # Has video but no prediction - check if preprocessed
                         samples = db.execute(
-                            "SELECT sample_id FROM training_samples_v2 WHERE video_id = %s AND split = 'inference'",
+                            "SELECT sample_id FROM samples WHERE video_id = %s AND split = 'inference'",
                             (video_url,),
                             fetch=True
                         ) or []
@@ -419,7 +419,7 @@ async def run_inference(request: InferenceRequest):
             
             # Check if has sample_id in database (preprocessed)
             samples = db.execute(
-                "SELECT sample_id FROM training_samples_v2 WHERE video_id = %s AND split = 'inference'",
+                "SELECT sample_id FROM samples WHERE video_id = %s AND split = 'inference'",
                 (video_id,),
                 fetch=True
             ) or []
@@ -468,7 +468,7 @@ async def run_inference(request: InferenceRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/api/inference/{video_id}")
+@router.get("/api/inference/{video_id:path}")
 async def get_inference_result(video_id: str):
     """Get inference result for a video."""
     try:
@@ -696,7 +696,7 @@ async def trigger_training(
             detail=f"Invalid fusion_type. Must be one of: {valid_fusion_types}",
         )
 
-    conf = {"mode": mode, "fusion_type": fusion_type, "epochs": epochs, "use_pregenerated_samples": True}
+    conf = {"mode": mode, "fusion_type": fusion_type, "epochs": epochs}
     result = await trigger_airflow_dag("training_advanced_fusion", conf)
 
     if result["status"] == "triggered":
@@ -855,30 +855,20 @@ async def get_confusion_matrix_samples(
         model = db.execute(model_query, (model_id,), fetch=True)
         if not model:
             raise HTTPException(status_code=404, detail="Model not found")
-        
-        mode = model[0]['mode']
-        
-        # Get samples from sample_predictions table (stores per-sample predictions from training)
-        query = """
+
+        # Query sample_predictions first. Joining directly with samples and
+        # videos triggers a non-colocated distributed join in Citus.
+        predictions_query = """
             SELECT 
                 sp.sample_id,
-                s.video_id,
                 sp.true_label,
                 sp.predicted_label as pred_label,
                 sp.confidence,
                 sp.p_text,
                 sp.p_img,
                 sp.p_final,
-                sp.split,
-                s.selected_frames,
-                s.selected_chunks,
-                s.augment_idx,
-                v.title,
-                v.transcript,
-                v.filename
+                sp.split
             FROM sample_predictions sp
-            JOIN training_samples_v2 s ON sp.sample_id = s.sample_id
-            JOIN videos v ON s.video_id = v.video_id
             WHERE sp.model_id = %s
               AND sp.true_label = %s
               AND sp.predicted_label = %s
@@ -886,25 +876,52 @@ async def get_confusion_matrix_samples(
             ORDER BY sp.confidence ASC
             LIMIT %s
         """
-        
-        samples = db.execute(query, (model_id, true_label, pred_label, split, limit), fetch=True)
-        
+
+        prediction_rows = db.execute(
+            predictions_query,
+            (model_id, true_label, pred_label, split, limit),
+            fetch=True,
+        ) or []
+
+        metadata_by_sample = {}
+        if prediction_rows:
+            sample_ids = [row['sample_id'] for row in prediction_rows]
+            placeholders = ", ".join(["%s"] * len(sample_ids))
+            metadata_query = f"""
+                SELECT
+                    s.sample_id,
+                    s.video_id,
+                    s.selected_frames,
+                    s.selected_chunks,
+                    s.augment_idx,
+                    vm.filename,
+                    vc.title,
+                    vc.transcript
+                FROM samples s
+                JOIN videos_meta vm ON s.video_id = vm.video_id
+                LEFT JOIN videos_content vc ON s.video_id = vc.video_id
+                WHERE s.sample_id IN ({placeholders})
+            """
+            metadata_rows = db.execute(metadata_query, tuple(sample_ids), fetch=True) or []
+            metadata_by_sample = {row['sample_id']: row for row in metadata_rows}
+
         # Process samples
         result_samples = []
-        for s in samples or []:
+        for row in prediction_rows:
+            metadata = metadata_by_sample.get(row['sample_id'], {})
             result_samples.append({
-                "sample_id": s['sample_id'],
-                "video_id": s['video_id'],
-                "true_label": s['true_label'],
-                "pred_label": s.get('pred_label') or true_label,  # If no prediction yet, assume correct
-                "title": s.get('title') or "",
-                "has_transcript": bool(s.get('transcript')),
-                "transcript_preview": (s.get('transcript') or "")[:200],
-                "augment_idx": s['augment_idx'],
-                "confidence": s.get('confidence'),
-                "p_text": s.get('p_text'),
-                "p_img": s.get('p_img'),
-                "p_final": s.get('p_final'),
+                "sample_id": row['sample_id'],
+                "video_id": metadata.get('video_id'),
+                "true_label": row['true_label'],
+                "pred_label": row.get('pred_label') or true_label,
+                "title": metadata.get('title') or "",
+                "has_transcript": bool(metadata.get('transcript')),
+                "transcript_preview": (metadata.get('transcript') or "")[:200],
+                "augment_idx": metadata.get('augment_idx'),
+                "confidence": row.get('confidence'),
+                "p_text": row.get('p_text'),
+                "p_img": row.get('p_img'),
+                "p_final": row.get('p_final'),
             })
         
         return {
@@ -943,12 +960,13 @@ async def get_sample_details(sample_id: str):
                 s.selected_chunks,
                 s.augment_idx,
                 s.split,
-                v.title,
-                v.transcript,
-                v.filename,
-                v.storage_path
-            FROM training_samples_v2 s
-            JOIN videos v ON s.video_id = v.video_id
+                vm.filename,
+                vc.title,
+                vc.transcript,
+                vc.storage_path
+            FROM samples s
+            JOIN videos_meta vm ON s.video_id = vm.video_id
+            LEFT JOIN videos_content vc ON s.video_id = vc.video_id
             WHERE s.sample_id = %s
         """
         results = db.execute(query, (sample_id,), fetch=True)
@@ -1057,7 +1075,7 @@ async def get_sample_details(sample_id: str):
             "video_id": video_id,
             "label": sample['label'],
             "title": sample.get('title') or "",
-            "raw_transcript": sample.get('transcript') or "",  # Original from videos table
+            "raw_transcript": sample.get('transcript') or "",  # Original from videos_content
             "augment_idx": sample['augment_idx'],
             "split": sample['split'],
             "frames": frame_urls,
@@ -1089,15 +1107,16 @@ async def get_error_analysis(model_id: int, split: str = "val"):
         
         mode = model[0]['mode']
         
-        # 1. Data quality statistics (from videos table - original data)
+        # 1. Data quality statistics from the distributed video schema
         data_quality_query = """
             SELECT 
                 COUNT(*) as total_videos,
-                SUM(CASE WHEN transcript IS NULL OR transcript = '' THEN 1 ELSE 0 END) as empty_transcript,
-                SUM(CASE WHEN title IS NULL OR title = '' THEN 1 ELSE 0 END) as empty_title,
-                SUM(CASE WHEN transcript IS NOT NULL AND transcript != '' AND title IS NOT NULL AND title != '' THEN 1 ELSE 0 END) as complete_data
-            FROM videos v
-            JOIN training_samples_v2 s ON v.video_id = s.video_id
+                SUM(CASE WHEN vc.transcript IS NULL OR vc.transcript = '' THEN 1 ELSE 0 END) as empty_transcript,
+                SUM(CASE WHEN vc.title IS NULL OR vc.title = '' THEN 1 ELSE 0 END) as empty_title,
+                SUM(CASE WHEN vc.transcript IS NOT NULL AND vc.transcript != '' AND vc.title IS NOT NULL AND vc.title != '' THEN 1 ELSE 0 END) as complete_data
+            FROM samples s
+            JOIN videos_meta vm ON s.video_id = vm.video_id
+            LEFT JOIN videos_content vc ON s.video_id = vc.video_id
             WHERE s.split = %s AND s.label IS NOT NULL
         """
         quality_stats = db.execute(data_quality_query, (split,), fetch=True)
@@ -1109,10 +1128,11 @@ async def get_error_analysis(model_id: int, split: str = "val"):
                 s.label,
                 COUNT(DISTINCT s.video_id) as video_count,
                 COUNT(*) as sample_count,
-                SUM(CASE WHEN v.transcript IS NULL OR v.transcript = '' THEN 1 ELSE 0 END) as empty_transcript,
-                AVG(LENGTH(v.transcript)) as avg_transcript_length
-            FROM training_samples_v2 s
-            JOIN videos v ON s.video_id = v.video_id
+                SUM(CASE WHEN vc.transcript IS NULL OR vc.transcript = '' THEN 1 ELSE 0 END) as empty_transcript,
+                AVG(LENGTH(vc.transcript)) as avg_transcript_length
+            FROM samples s
+            JOIN videos_meta vm ON s.video_id = vm.video_id
+            LEFT JOIN videos_content vc ON s.video_id = vc.video_id
             WHERE s.split = %s AND s.label IS NOT NULL
             GROUP BY s.label
             ORDER BY s.label
@@ -1123,32 +1143,33 @@ async def get_error_analysis(model_id: int, split: str = "val"):
         confidence_query = """
             SELECT 
                 p.y_pred,
-                v.label as true_label,
+                vm.label as true_label,
                 AVG(p.confidence) as avg_confidence,
                 MIN(p.confidence) as min_confidence,
                 MAX(p.confidence) as max_confidence,
                 COUNT(*) as count
             FROM predictions p
-            JOIN videos v ON p.video_id = v.video_id
-            WHERE p.mode = %s AND v.label IS NOT NULL
-            GROUP BY p.y_pred, v.label
-            ORDER BY p.y_pred, v.label
+            JOIN videos_meta vm ON p.video_id = vm.video_id
+            WHERE p.mode = %s AND vm.label IS NOT NULL
+            GROUP BY p.y_pred, vm.label
+            ORDER BY p.y_pred, vm.label
         """
         confidence_stats = db.execute(confidence_query, (mode,), fetch=True) or []
         
         # 4. Misclassification patterns
         misclass_query = """
             SELECT 
-                v.label as true_label,
+                vm.label as true_label,
                 p.y_pred as pred_label,
                 COUNT(*) as count,
                 AVG(p.confidence) as avg_confidence,
-                AVG(LENGTH(v.transcript)) as avg_transcript_length,
-                SUM(CASE WHEN v.transcript IS NULL OR v.transcript = '' THEN 1 ELSE 0 END) as no_transcript_count
+                AVG(LENGTH(vc.transcript)) as avg_transcript_length,
+                SUM(CASE WHEN vc.transcript IS NULL OR vc.transcript = '' THEN 1 ELSE 0 END) as no_transcript_count
             FROM predictions p
-            JOIN videos v ON p.video_id = v.video_id
-            WHERE p.mode = %s AND v.label IS NOT NULL AND v.label != p.y_pred
-            GROUP BY v.label, p.y_pred
+            JOIN videos_meta vm ON p.video_id = vm.video_id
+            LEFT JOIN videos_content vc ON p.video_id = vc.video_id
+            WHERE p.mode = %s AND vm.label IS NOT NULL AND vm.label != p.y_pred
+            GROUP BY vm.label, p.y_pred
             ORDER BY count DESC
         """
         misclass_stats = db.execute(misclass_query, (mode,), fetch=True) or []
@@ -1156,7 +1177,7 @@ async def get_error_analysis(model_id: int, split: str = "val"):
         # 5. Modality contribution analysis (from p_text and p_img)
         modality_query = """
             SELECT 
-                v.label as true_label,
+                vm.label as true_label,
                 p.y_pred,
                 AVG(
                     CASE 
@@ -1167,9 +1188,9 @@ async def get_error_analysis(model_id: int, split: str = "val"):
                 ) as text_vs_image_diff,
                 COUNT(*) as count
             FROM predictions p
-            JOIN videos v ON p.video_id = v.video_id
-            WHERE p.mode = %s AND v.label IS NOT NULL
-            GROUP BY v.label, p.y_pred
+            JOIN videos_meta vm ON p.video_id = vm.video_id
+            WHERE p.mode = %s AND vm.label IS NOT NULL
+            GROUP BY vm.label, p.y_pred
         """
         # Skip modality analysis if structure is different
         modality_stats = []
@@ -1182,16 +1203,17 @@ async def get_error_analysis(model_id: int, split: str = "val"):
         error_by_quality_query = """
             SELECT 
                 CASE 
-                    WHEN v.transcript IS NULL OR v.transcript = '' THEN 'no_transcript'
-                    WHEN LENGTH(v.transcript) < 50 THEN 'short_transcript'
+                    WHEN vc.transcript IS NULL OR vc.transcript = '' THEN 'no_transcript'
+                    WHEN LENGTH(vc.transcript) < 50 THEN 'short_transcript'
                     ELSE 'normal_transcript'
                 END as transcript_quality,
                 COUNT(*) as total,
-                SUM(CASE WHEN v.label = p.y_pred THEN 1 ELSE 0 END) as correct,
-                SUM(CASE WHEN v.label != p.y_pred THEN 1 ELSE 0 END) as incorrect
+                SUM(CASE WHEN vm.label = p.y_pred THEN 1 ELSE 0 END) as correct,
+                SUM(CASE WHEN vm.label != p.y_pred THEN 1 ELSE 0 END) as incorrect
             FROM predictions p
-            JOIN videos v ON p.video_id = v.video_id
-            WHERE p.mode = %s AND v.label IS NOT NULL
+            JOIN videos_meta vm ON p.video_id = vm.video_id
+            LEFT JOIN videos_content vc ON p.video_id = vc.video_id
+            WHERE p.mode = %s AND vm.label IS NOT NULL
             GROUP BY transcript_quality
         """
         quality_error_stats = db.execute(error_by_quality_query, (mode,), fetch=True) or []
@@ -1348,8 +1370,6 @@ async def get_gate_weights_analysis(model_id: int, split: str = "val"):
         
         model_info = model_result[0]
         mode = model_info['mode']
-        metrics = model_info.get('metrics') or {}
-        
         # Check if this is a gated fusion model
         if 'gated' not in (model_info.get('model_type') or ''):
             return {
@@ -1358,8 +1378,7 @@ async def get_gate_weights_analysis(model_id: int, split: str = "val"):
                 "model_type": model_info.get('model_type')
             }
         
-        # Get gate weights from metrics
-        gate_weights_data = metrics.get('gate_weights')
+        gate_weights_data = db.get_gate_weights(model_id)
         
         if not gate_weights_data:
             return {
@@ -1420,17 +1439,10 @@ async def get_gate_weights_analysis(model_id: int, split: str = "val"):
 async def get_fusion_config():
     """Get fusion configuration for all modes."""
     try:
-        query = """
-            SELECT mode, config, updated_at
-            FROM fusion_config
-        """
-        rows = db.execute(query, fetch=True)
-
-        config = {}
-        for row in rows or []:
-            config[row["mode"]] = row["config"]
-
-        return config
+        return {
+            "ultra_light": db.get_fusion_config("ultra_light"),
+            "balanced": db.get_fusion_config("balanced"),
+        }
     except Exception as e:
         logger.warning(f"Database unavailable for fusion config: {e}")
         return {

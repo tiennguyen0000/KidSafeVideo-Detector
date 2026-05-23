@@ -181,14 +181,14 @@ class CitusDatabaseClient:
     # LOCAL JOINT QUERIES (CO-LOCATED DATA - Same Shard)
     # ========================================================================
     
-    def get_training_samples_with_video_meta(
+    def get_samples_with_video_meta(
         self, 
         split: str, 
         limit: Optional[int] = None,
         video_ids: Optional[List[str]] = None
     ) -> List[Dict]:
         """
-        Get training samples co-located with video metadata.
+        Get samples co-located with video metadata.
         
         **Key**: Both tables distributed by video_id → **LOCAL JOIN on worker shard**
         Executed entirely on single worker, no cross-network traffic.
@@ -217,7 +217,7 @@ class CitusDatabaseClient:
                         vm.filename,
                         vm.status_preprocess,
                         vm.created_at as video_created_at
-                    FROM training_samples_v2 ts
+                    FROM samples ts
                     LEFT JOIN videos_meta vm ON ts.video_id = vm.video_id
                     WHERE ts.split = %s
                 """
@@ -245,7 +245,7 @@ class CitusDatabaseClient:
     def get_sample_with_content(self, sample_id: str) -> Optional[Dict]:
         """
         Get sample + video content (lazy load heavy transcript).
-        Joins training_samples_v2 with videos_meta + videos_content.
+        Joins samples with videos_meta + videos_content.
         
         **Benefit**: Only loads transcript when explicitly requested (vertical fragmentation).
         """
@@ -263,7 +263,7 @@ class CitusDatabaseClient:
                         vc.title,
                         vc.transcript,
                         vc.storage_path
-                    FROM training_samples_v2 ts
+                    FROM samples ts
                     LEFT JOIN videos_meta vm ON ts.video_id = vm.video_id
                     LEFT JOIN videos_content vc ON ts.video_id = vc.video_id
                     WHERE ts.sample_id = %s
@@ -530,7 +530,7 @@ def ray_train_worker(training_config, worker_id):
     with RayWorkerDBContext(pool_size=5) as db:
         
         # 1. Read training samples (LOCAL JOIN on same shard)
-        samples = db.get_training_samples_with_video_meta(
+        samples = db.get_samples_with_video_meta(
             split='train',
             limit=10000
         )

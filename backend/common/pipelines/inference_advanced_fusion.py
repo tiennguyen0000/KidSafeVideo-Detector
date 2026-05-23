@@ -337,12 +337,32 @@ def load_sample_from_minio(sample_id: str, mode: str) -> tuple:
     """
     frames = []
     chunks = []
+
+    expected_frame_count = NUM_FRAME_SEGMENTS
+    try:
+        sample_rows = db.execute(
+            "SELECT selected_frames FROM samples WHERE sample_id = %s LIMIT 1",
+            (sample_id,),
+            fetch=True,
+        )
+        if sample_rows:
+            selected_frames = sample_rows[0].get('selected_frames')
+            if selected_frames:
+                frame_indices = (
+                    json.loads(selected_frames)
+                    if isinstance(selected_frames, str)
+                    else selected_frames
+                )
+                if isinstance(frame_indices, list) and frame_indices:
+                    expected_frame_count = min(NUM_FRAME_SEGMENTS, len(frame_indices))
+    except Exception:
+        logger.debug(f"Could not determine expected frame count for sample={sample_id}", exc_info=True)
     
     # Load frames
-    for i in range(NUM_FRAME_SEGMENTS):
+    for i in range(expected_frame_count):
         frame_path = f"samples/{sample_id}/frame_{i:02d}.jpg"
         try:
-            data = storage.download_data(frame_path)
+            data = storage.download_data(frame_path, silent=True)
             if data:
                 img = Image.open(BytesIO(data)).convert('RGB')
                 frames.append(img)
@@ -391,4 +411,3 @@ def clear_model_cache():
     global _MODEL_CACHE
     _MODEL_CACHE = {}
     logger.info("Model cache cleared")
-

@@ -115,9 +115,9 @@ def backfill_model_predictions(model_id: int, batch_size: int = 32):
     print(f"  ✅ Model loaded")
     
     # Get samples
-    train_samples = db.get_training_samples_v2(split='train')
-    val_samples = db.get_training_samples_v2(split='val')
-    test_samples = db.get_training_samples_v2(split='test')
+    train_samples = db.get_samples(split='train')
+    val_samples = db.get_samples(split='val')
+    test_samples = db.get_samples(split='test')
     
     print(f"\n  Samples:")
     print(f"    Train: {len(train_samples)}")

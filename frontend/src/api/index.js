@@ -100,19 +100,6 @@ export async function getPrediction(videoId) {
 }
 
 /**
- * List videos with optional filters
- * @param {string} status - Filter by status
- * @param {number} limit - Max results
- */
-export async function listVideos(status = null, limit = 100) {
-    const params = new URLSearchParams();
-    if (status) params.append('status', status);
-    params.append('limit', limit.toString());
-
-    return request(`/api/videos?${params.toString()}`);
-}
-
-/**
  * Get system statistics
  */
 export async function getStatistics() {
@@ -190,7 +177,6 @@ export default {
     getSearchResults,
     runInference,
     getPrediction,
-    listVideos,
     getStatistics,
     listCsvFiles,
     triggerIngestion,

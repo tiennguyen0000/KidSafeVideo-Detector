@@ -2,7 +2,7 @@
 Database Backup DAG
 
 Automatically backup database to JSON files:
-- Videos
+- Video metadata and content
 - Training samples
 - Predictions
 - Model registry
@@ -86,10 +86,10 @@ def generate_backup_summary(**context):
     
     # Get record counts from each backup task
     tables = [
-        'videos',
+        'videos_meta',
+        'videos_content',
         'video_preprocess',
-        'training_samples',
-        'training_samples_v2',
+        'samples',
         'predictions',
         'fusion_config',
         'model_registry'
@@ -188,10 +188,10 @@ with DAG(
     
     # Task 2-8: Backup each table
     tables_to_backup = [
-        'videos',
+        'videos_meta',
+        'videos_content',
         'video_preprocess',
-        'training_samples',
-        'training_samples_v2',
+        'samples',
         'predictions',
         'fusion_config',
         'model_registry'

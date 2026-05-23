@@ -1388,8 +1388,8 @@ def train_with_ray_data_streaming(
     use_gpu = torch.cuda.is_available()
     stream_batch = int(os.environ.get('RAY_STREAM_BATCH_SIZE', str(batch_size)))
 
-    train_samples = db.get_training_samples_v2(split='train')
-    val_samples = db.get_training_samples_v2(split='val')
+    train_samples = db.get_samples(split='train')
+    val_samples = db.get_samples(split='val')
 
     train_records = [{'sample_id': s['sample_id'], 'label': s['label']} for s in train_samples]
     val_records = [{'sample_id': s['sample_id'], 'label': s['label']} for s in val_samples]
@@ -1970,7 +1970,6 @@ def train_with_advanced_fusion(
     d_fused: int = 256,
     num_heads: int = 4,
     num_layers: int = 1,
-    use_pregenerated_samples: bool = True,
     label_smoothing: float = None,  # Mode-specific default
     weight_decay: float = None,      # Mode-specific default
     **kwargs
@@ -2052,11 +2051,8 @@ def train_with_advanced_fusion(
     # Load data
     print_header("LOADING DATA")
     
-    # if not use_pregenerated_samples:
-    #     raise ValueError("Only pre-generated samples supported")
-    
-    train_samples = db.get_training_samples_v2(split='train')
-    val_samples = db.get_training_samples_v2(split='val')
+    train_samples = db.get_samples(split='train')
+    val_samples = db.get_samples(split='val')
     
     print(f"  Train: {len(train_samples)} samples")
     print(f"  Val:   {len(val_samples)} samples")
@@ -2265,7 +2261,7 @@ def train_with_advanced_fusion(
     # =========================================================================
     print_header("EVALUATING ON TEST SET")
     
-    test_samples = db.get_training_samples_v2(split='test')
+    test_samples = db.get_samples(split='test')
     
     if len(test_samples) == 0:
         print("  ⚠️ No test samples found. Skipping test evaluation.")
@@ -2351,6 +2347,4 @@ if __name__ == '__main__':
         d_fused=args.d_fused,
         num_heads=args.num_heads,
         num_layers=args.num_layers,
-        use_pregenerated_samples=True,
     )
-

@@ -1,0 +1,1939 @@
+Ð?I H?C QU?C GIA THÀNH PH? H? CHÍ MINH TRU?NG Ð?I H?C CÔNG NGH? THÔNG TIN KHOA H? TH?NG THÔNG TIN
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+BÀI T?P L?N 1 - THI?T K? CO S? D? LI?U PHÂN TÁN
+
+MÔN H?C: CO S? D? LI?U PHÂN TÁN
+
+Ð? TÀI: C?a hàng c?u lông da chi nhánh
+
+Gi?ng viên gi?ng d?y: Nguy?n Minh Nh?t
+
+L?p: IS211.P21
+
+
+Nhóm sinh viên th?c hi?n
+
+1. Nguy?n Th? H?i Hà225203722. Nguy?n Th? Thanh Hi?u225204433. Nguy?n H?ng Nh?t Long225208164. Ph?m Ð?c M?nh22520852
+
+
+TPHCM, ngày 03 tháng 06 nam 2025
+
+IS211.P21 - Co s? d? li?u phân tán
+L?I C?M ON
+Tru?c tiên, nhóm chúng em xin du?c bày t? lòng bi?t on sâu s?c d?n toàn th? quý th?y cô Tru?ng Ð?i h?c Công ngh? Thông tin - Ð?i h?c Qu?c gia TP.HCM, d?c bi?t là quý th?y cô Khoa H? th?ng Thông tin, nh?ng ngu?i dã luôn t?n tâm trong gi?ng d?y và t?o di?u ki?n thu?n l?i cho sinh viên du?c ti?p c?n v?i ki?n th?c tiên ti?n, môi tru?ng h?c t?p hi?n d?i và các công ngh? m?i trong linh v?c khoa h?c d? li?u và công ngh? thông tin. Trong su?t quá trình h?c t?p và nghiên c?u, chúng em không ch? du?c trang b? ki?n th?c n?n t?ng v?ng ch?c mà còn du?c truy?n c?m h?ng h?c thu?t và tinh th?n d?i m?i sáng t?o.
+Ð?c bi?t, nhóm xin g?i l?i c?m on chân thành và lòng kính tr?ng sâu s?c d?n Th?y Nguy?n Minh Nh?t, ngu?i dã tr?c ti?p hu?ng d?n và d?ng hành cùng chúng em trong su?t quá trình th?c hi?n báo cáo. Th?y không ch? h? tr? v? m?t chuyên môn v?i s? t?n t?y, nghiêm túc và trách nhi?m, mà còn luôn khuy?n khích chúng em suy nghi d?c l?p, khai thác nhi?u ngu?n tu li?u. Nh?ng dóng góp quý báu t? th?y dã giúp chúng em m? r?ng tu duy, rèn luy?n kh? nang nghiên c?u và ti?p c?n v?n d? m?t cách khoa h?c, logic và sáng t?o hon.
+Chúng em cung xin chân thành c?m on toàn th? các thành viên trong l?p dã cùng nhau h?c t?p, chia s? tài li?u, kinh nghi?m và d?ng viên nhau trong su?t quá trình qua. S? g?n k?t và tinh th?n t?p th? chính là y?u t? then ch?t giúp môi tru?ng h?c t?p tr? nên tích c?c, h? tr? l?n nhau cùng ti?n b?.
+M?c dù dã n? l?c h?t mình, nhung v?i kinh nghi?m còn h?n ch?, nên báo cáo không tránh kh?i nh?ng thi?u sót. Vì v?y, nhóm r?t mong nh?n du?c nh?ng nh?n xét, ph?n h?i và góp ý chân thành t? quý th?y d? không ng?ng nâng cao nang l?c b?n thân, rút kinh nghi?m cho nh?ng d? án h?c thu?t và ngh? nghi?p trong tuong lai.
+Chúng em xin chân thành c?m on!
+
+TPHCM, ngày 03 tháng 06 nam 2025
+
+Nguy?n Th? H?i Hà - 22520372 Nguy?n Th? Thanh Hi?u - 22520443 Nguy?n H?ng Nh?t Long - 22520816 Ph?m Ð?c M?nh - 22520852
+1
+
+IS211.P21 - Co s? d? li?u phân tán
+M?C L?C
+
+1. THI?T K? H? TH?NG PHÂN TÁN BÁN HÀNG ÐA CHI NHÁNH	7
+1.1. Mô t? bài toán	7
+1.2. Lu?c d? d? li?u t?ng th?	7
+1.3. Phân m?nh d? li?u	8
+1.3.1. Phân m?nh ngang	8
+1.3.2. Phân m?nh d?c	8
+1.3.3. Nhân b?n (Replicated)	9
+1.4. Phân b? d? li?u theo máy ?o	9
+1.4.1. Quy?n truy c?p d? xu?t	9
+1.4.2. Phân quy?n: (t? thêm s? vô TRUONGCN v?i NHANVIEN nha)	12
+1.4.3. T?o Database link	13
+1.5. Câu truy v?n	14
+1.5.1. (Th?c hi?n ? CN1) Giám d?c tìm nhân viên xu?t s?c nh?t nam 2024 c?a m?i chi nhánh (doanh thu cao nh?t)	14
+1.5.2. (Th?c hi?n ? CN1) Giám d?c th?ng kê doanh thu theo t?ng chi nhánh trong nam 2024, sau dó tính t?ng doanh thu c?a h? th?ng.	15
+1.5.3.  (Th?c hi?n ? CN1) Giám d?c tìm ra khách hàng ti?m nang dã mua hàng t? 2
+chi nhánh tr? lên	16
+1.5.4. (Th?c hi?n ? CN1) Giám d?c th?ng kê m?c luong trung bình tr? cho m?t nhân viên t?i m?i chi nhánh	16
+1.5.5. (Th?c hi?n ? CN2) Nhân viên tìm các s?n ph?m còn hang thu?c danh m?c 'V?t c?u lông' có giá trên 2 tri?u du?i 3 tri?u	17
+1.5.6. (Th?c hi?n ? CN2) Giám d?c tìm khách hàng dã mua t?t c? s?n ph?m t? hãng VNB	19
+1.5.7. (Th?c hi?n ? CN2) Giám d?c tìm ra chi nhánh có m?c tang tru?ng doanh thu t?t nh?t nam 2024 (doanh thu c? nam so v?i doanh thu 6 tháng d?u tiên)	20
+1.5.8. (Th?c hi?n ? CN3) Qu?n lý li?t kê s? lu?ng các nhân viên làm vi?c t?i t?ng chi nhánh	21
+2
+IS211.P21 - Co s? d? li?u phân tán
+1.5.9. (Th?c hi?n ? CN3) Nhân viên tìm s?n ph?m h?t hàng ? CN3 nhung còn hàng ? CN1 và CN2.	21
+1.5.10. (Th?c hi?n t?i CN3) Giám d?c th?ng kê Top 5 s?n ph?m bán ch?y nh?t toàn h? th?ng	22
+2. VI?T HÀM, TH? T?C VÀ RÀNG BU?C TOÀN V?N	23
+2.1. Function	23
+2.1.1. Function th?ng kê mua hàng khách hàng trên toàn h? th?ng	23
+2.2. Procedure	25
+2.2.1. Procedure Thêm 1 khách hàng m?i b?t kì vào 1 chi nhánh b?t kì s? d?ng b? v?i các chi nhánh còn l?i	25
+2.3. Ràng bu?c toàn v?n	26
+2.3.1. B?ng t?m ?nh hu?ng	26
+3. CÁC M?C CÔ L?P (ISOLATION LEVEL) TRONG MÔI TRU?NG PHÂN TÁN.28
+3.1. Lost update	28
+3.1.1. Mô t? tình hu?ng	28
+3.1.2. Minh h?a	29
+3.1.3. Gi?i pháp	29
+3.2. Phantom Read	30
+3.2.1. Mô t? tình hu?ng	30
+3.2.2. Minh h?a	31
+3.2.3. Gi?i pháp	31
+3.3. Dirty Read	32
+3.4. Unrepeatable Read	32
+3.4.1. Mô t? tình hu?ng	32
+3.4.2. Minh h?a	33
+3.4.3. Gi?i pháp	33
+3.5. Deadlock	34
+3.5.1. Mô t? tình hu?ng	34
+3
+IS211.P21 - Co s? d? li?u phân tán
+3.5.2. Minh h?a	34
+3.5.3. Gi?i pháp	35
+4. TH?C HI?N T?I UU HÓA TRUY V?N TRÊN MÔI TRU?NG PHÂN TÁN	35
+4.1. Câu truy v?n SQL chua t?i uu	35
+4.2. Th?c hi?n EXPLAIN câu truy v?n	37
+4.3. T?i uu hóa câu truy v?n c?c b?, phân tán	38
+4.3.1. T?i uu hoá câu truy v?n c?c b?	38
+4.3.2. Cây truy v?n rút g?n trên các m?nh	45
+4.4. Vi?t l?i câu truy v?n rút g?n trên các m?nh	45
+5. CH? M?C TRONG ORACLE	46
+5.1. Lý thuy?t v? các ch? m?c	47
+5.1.1. Ch? m?c B-tree (B-tree Index)	47
+5.1.2. Ch? m?c Bitmap (Bitmap Index)	49
+5.1.3. Index-Organized Table (IOT)	49
+5.1.4. Ch? m?c d?o ngu?c khoá (Reverse Key Index)	50
+5.1.5. Ch? m?c d?a trên hàm (Function-Based Index)	51
+5.1.6. Partitioned Index (Local & Global)	52
+5.1.7. Invisible Index	53
+5.1.8. Ch? m?c t?ng h?p (Composite/Concatenated Index)	54
+5.1.9. Auto Indexing (Automatic Indexes)	54
+5.1.10. Sharded Index	55
+5.1.11. Ch? m?c mi?n ?ng d?ng (Domain/Application Index)	56
+5.1.12. Hash Clustered Index	56
+5.2. Tri?n khai các lo?i ch? m?c trong truy v?n phân tán	57
+5.2.1. S? d?ng ch? m?c d? t?i uu câu truy v?n	58
+6. PHÂN CÔNG CÔNG VI?C	61
+7. TÀI LI?U THAM KH?O	62
+4
+
+IS211.P21 - Co s? d? li?u phân tán
+DANH M?C B?NG
+B?ng 1. Phân b? d? li?u	9
+B?ng 2. T?o b?ng	9
+B?ng 3. Phân quy?n	12
+B?ng 4. T?o Database link	13
+B?ng 5. Minh h?a tình hu?ng Lost update	29
+B?ng 6. Gi?i pháp cho tình hu?ng Lost update	30
+B?ng 7. Minh h?a cho tình hu?ng Phantom Read	31
+B?ng 8. Gi?i pháp cho tình hu?ng Phantom Read	32
+B?ng 9. Minh h?a tình hu?ng Unrepeatable Read	33
+B?ng 10. Gi?i pháp cho tình hu?ng Unrepeatable Read	33
+B?ng 11. B?ng vi?t t?t	38
+B?ng 12. Phân công công vi?c	61
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+5
+
+IS211.P21 - Co s? d? li?u phân tán
+DANH M?C HÌNH ?NH
+Hình 1-1. K?t qu? câu truy v?n s? 1	15
+Hình 1-2. K?t qu? câu truy v?n s? 2	15
+Hình 1-3. K?t qu? câu truy v?n s? 3	16
+Hình 1-4. K?t qu? câu truy v?n s? 4	17
+Hình 1-5. K?t qu? câu truy v?n s? 5	19
+Hình 1-6. K?t qu? câu truy v?n s? 7	21
+Hình 1-7. K?t qu? câu truy v?n s? 8	21
+Hình 1-8. K?t qu? câu truy v?n s? 9	22
+Hình 1-9. K?t qu? câu truy v?n s? 10	23
+Hình 4-1. Ð? th? truy v?n	38
+Hình 4-2. Cây truy v?n ban d?u	39
+Hình 4-3. Cây truy vân t?i uu toàn c?c	40
+Hình 4-4. Th?i gian truy v?n khi chua t?i uu	43
+Hình 4-5. Th?i gian truy v?n sau khi t?i uu	44
+Hình 4-6. Cây truy v?n rút g?n trên các m?nh	45
+Hình 4-7. K?t qu? Explain câu truy v?n.	46
+Hình 5-1. K?t qu? sau khi explain câu truy v?n.	59
+Hình 5-2. K?t qu? EXPLAIN câu truy v?n sau khi s? d?ng ch? m?c.	60
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+6
+
+IS211.P21 - Co s? d? li?u phân tán
+1. THI?T K? H? TH?NG PHÂN TÁN BÁN HÀNG ÐA CHI NHÁNH
+
+1.1. Mô t? bài toán
+* H? th?ng qu?n lý các chi nhánh c?a chu?i c?a hàng Bán hàng da chi nhánh v?i 3 chi nhánh:
+* CN1: TP.HCM
+* CN2: Hà N?i
+* CN3: Ðà N?ng
+
+1.2. Lu?c d? d? li?u t?ng th?
+CHINHANH(MACHINHANH, TENCHINHANH, DIACHI, SODIENTHOAI)
+
+Tân t?: M?i chi nhánh có mã chi nhánh (MACHINHANH) là duy nh?t d? phân bi?t các chi nhánh, tên chi nhánh (TENCHINHANH), d?a ch? (DIACHI), và s? di?n tho?i (SODIENTHOAI). B?ng này thu?ng d?t t?i site trung tâm d? qu?n tr? toàn b? h? th?ng.
+KHACHHANG(MAKH, HOTEN, DIACHI, SODIENTHOAI, TONGTIEN)
+
+Tân t?: M?i khách hàng có mã khách hàng (MAKH) duy nh?t. Tên khách hàng (HOTEN), d?a ch? (DIACHI), s? di?n tho?i (SODIENTHOAI), t?ng ti?n dã chi tiêu (TONGTIEN). B?ng này du?c phân m?nh ngang theo vùng mi?n.
+SANPHAM(MASP, TENSANPHAM, DANHMUC, THUONGHIEU, GIANHAP, GIABAN, ISDELETE)
+Tân t?: M?i s?n ph?m có mã s?n ph?m (MASP) duy nh?t. B?ng này du?c nhân b?n t?i t?t c? các chi nhánh d? truy v?n nhanh, không ph? thu?c t? xa. ISDELETE dánh d?u s?n ph?m ng?ng kinh doanh.
+NHANVIEN(MANV, HOTEN, GIOITINH, NGAYSINH, DIACHI, SODIENTHOAI, NGAYVAOLAM, CHUCVU, LUONG, MACHINHANH, ISDELETE)
+Tân t?: Nhân viên có mã (MANV) duy nh?t. B?ng này du?c phân m?nh d?c không du th?a:
+* NHANVIEN_PUBLIC(MANV, HOTEN, GIOITINH, NGAYSINH, DIACHI, SODIENTHOAI, NGAYVAOLAM, CHUCVU, MACHINHANH,
+ISDELETE) - nhân b?n toàn b?
+
+
+
+7
+
+IS211.P21 - Co s? d? li?u phân tán
+* NHANVIEN_PRIVATE(MANV, LUONG, MACHINHANH, ISDELETE) -
+phân m?nh theo chi nhánh
+
+HOADON(MAHD, MANV, MAKH, NGAYTAO, TONGTIEN, ISDELETE)
+
+Tân t?: Hóa don g?m mã hóa don (MAHD), nhân viên thanh toán (MANV), khách hàng (MAKH), ngày t?o hóa don (NGAYTAO), t?ng ti?n (TONGTIEN). B?ng này du?c phân m?nh ngang theo chi nhánh. ISDELETE dùng d? xoá m?m hoá don thay vì xoá vinh vi?n.
+CTHD(MAHD, MASP, SOLUONG, ISDELETE)
+
+Tân t?: Chi ti?t hóa don g?m mã hóa don (MAHD), mã s?n ph?m (MASP), s? lu?ng mua (SOLUONG). Phân m?nh cùng v?i b?ng HOADON. ISDELETE d? xoá m?m dòng d? li?u c?a chi ti?t hóa don.
+TONKHO(MASP, MACHINHANH, SOLUONG, TINHTRANG, NGAYCAPNHAT)
+
+Tân t?: Thông tin s? lu?ng hàng t?n c?a s?n ph?m t?i m?i chi nhánh. B?ng này phân m?nh theo chi nhánh.
+1.3. Phân m?nh d? li?u
+
+1.3.1. Phân m?nh ngang HOADON / CTHD:
+* CN1:	HOADON,	CTHD,	TONKHO,	NHANVIEN_PUBLIC, NHANVIEN_PRIVATE
+* CN2:	HOADON,	CTHD,	TONKHO,	NHANVIEN_PUBLIC, NHANVIEN_PRIVATE
+* CN3:	HOADON,	CTHD,	TONKHO,	NHANVIEN_PUBLIC, NHANVIEN_PRIVATE
+1.3.2. Phân m?nh d?c NHANVIEN:
+* NHANVIEN_PUBLIC(MANV, HOTEN, GIOITINH, NGAYSINH, DIACHI, SODIENTHOAI, NGAYVAOLAM, CHUCVU MACHINHANH, ISDELETE) -
+phân m?nh theo chi nhánh
+
+8
+
+IS211.P21 - Co s? d? li?u phân tán
+* NHANVIEN_PRIVATE(MANV, LUONG, MACHINHANH) - phân m?nh theo
+chi nhánh
+
+1.3.3. Nhân b?n (Replicated)
+* SANPHAM - replicated toàn b? t?i m?i chi nhánh
+
+* KHACHHANG - replicated toàn b? t?i m?i chi nhánh
+
+1.4. Phân b? d? li?u theo máy ?o
+B?ng 1. Phân b? d? li?u
+
+MáyChi nhánhD? li?uH?i HàCN1 (TP.HCM)HOADON, CTHD, TONKHO NHANVIEN_PRIVATE,
+NHANVIEN_PUBLICNh?t
+LongCN2 (Hà N?i)HOADON, CTHD, TONKHO, NHANVIEN_PRIVATE, NHANVIEN_PUBLICÐ?c
+M?nhCN3 (Ðà N?ng)HOADON, CTHD, TONKHO, NHANVIEN_PRIVATE, NHANVIEN_PUBLIC3 máyShareSANPHAM, KHACHHANG1.4.1. Quy?n truy c?p d? xu?t CN1:
+* GiamDoc: SELECT, INSERT, UPDATE t?t c? b?ng ? 3 chi nhánh.
+
+* QuanLy1: SELECT, INSERT, UPDATE SANPHAM, TONKHO, HOADON, CTHD,	KHACHHANG;	SELECT	NHANVIEN_PUBLIC, NHANVIEN_PRIVATE  chi  nhánh  1;  SELECT NHANVIEN_PUBLIC,
+TONKHO chi nhánh 2, 3.
+
+* NhanVien1: SELECT, INSERT, UPDATE HOADON, CTHD, KHACHHANG
+c?a chi nhánh 1; SELECT SANPHAM c?a chi nhánh 1; SELECT TONKHO chi nhánh 2, 3.
+CN2 & CN3: gi?ng CN1 nhung trên d? li?u chi nhánh tuong ?ng.
+
+B?ng 2. T?o b?ng
+
+
+9
+
+IS211.P21 - Co s? d? li?u phân tán
+
+TENCHINHANH VARCHAR2(100), DIACHI VARCHAR2(200), SODIENTHOAI VARCHAR2(20)
+);
+
+
+-- B?NG NHÂN VIÊN CÔNG KHAI (Public Info) CREATE TABLE NHANVIEN_PUBLIC (
+MANV VARCHAR2(10) PRIMARY KEY, HOTEN VARCHAR2(100),
+GIOITINH VARCHAR2(10), NGAYSINH DATE,
+DIACHI VARCHAR2(200), SODIENTHOAI VARCHAR2(15), NGAYVAOLAM DATE,
+CHUCVU VARCHAR2(50), MACHINHANH VARCHAR2(10),
+ISDELETE NUMBER(1) DEFAULT 0 CHECK (ISDELETE IN (0,1)), CONSTRAINT FK_NV_PUBLIC_CN FOREIGN KEY (MACHINHANH) REFERENCES
+CHINHANH(MACHINHANH)
+);
+
+
+-- B?NG NHÂN VIÊN RIÊNG (Private Info) CREATE TABLE NHANVIEN_PRIVATE (
+MANV VARCHAR2(10) PRIMARY KEY, LUONG NUMBER,
+MACHINHANH VARCHAR2(10),
+ISDELETE NUMBER(1) DEFAULT 0 CHECK (ISDELETE IN (0,1)), CONSTRAINT FK_NV_PRIVATE_PUBLIC FOREIGN KEY (MANV) REFERENCES
+NHANVIEN_PUBLIC(MANV)
+);
+
+
+-- B?NG KHÁCH HÀNG CREATE TABLE KHACHHANG (
+MAKH VARCHAR2(10) PRIMARY KEY, HOTEN VARCHAR2(100),
+DIACHI VARCHAR2(200), SODIENTHOAI VARCHAR2(20), TONGTIEN NUMBER DEFAULT 0,
+ISDELETE NUMBER(1) DEFAULT 0 CHECK (ISDELETE IN (0,1))
+);
+
+
+-- B?NG S?N PH?M CREATE TABLE SANPHAM (
+MASP VARCHAR2(10) PRIMARY KEY, TENSANPHAM VARCHAR2(200), DANHMUC VARCHAR2(50), THUONGHIEU VARCHAR2(50), GIANHAP NUMBER,
+GIABAN NUMBER,
+
+10
+
+IS211.P21 - Co s? d? li?u phân tán
+
+ISDELETE NUMBER(1) DEFAULT 0 CHECK (ISDELETE IN (0,1))
+);
+
+
+-- B?NG T?N KHO CREATE TABLE TONKHO (
+MASP VARCHAR2(10), MACHINHANH VARCHAR2(10), SOLUONG NUMBER,
+TINHTRANG VARCHAR2(20), -- 'Còn Hàng' ho?c 'H?t Hàng' NGAYCAPNHAT DATE,
+PRIMARY KEY (MASP, MACHINHANH),
+CONSTRAINT FK_TK_SP FOREIGN KEY (MASP) REFERENCES SANPHAM(MASP), CONSTRAINT FK_TK_CN FOREIGN KEY (MACHINHANH) REFERENCES
+CHINHANH(MACHINHANH)
+);
+
+
+-- B?NG HÓA ÐON CREATE TABLE HOADON (
+MAHD VARCHAR2(10) PRIMARY KEY, MANV VARCHAR2(10),
+MAKH VARCHAR2(10), NGAYTAO DATE, TONGTIEN NUMBER,
+ISDELETE NUMBER(1) DEFAULT 0 CHECK (ISDELETE IN (0,1)),
+CONSTRAINT FK_HD_NV FOREIGN KEY (MANV) REFERENCES NHANVIEN_PUBLIC(MANV), CONSTRAINT FK_HD_KH FOREIGN KEY (MAKH) REFERENCES KHACHHANG(MAKH)
+);
+
+
+-- B?NG CHI TI?T HÓA ÐON CREATE TABLE CTHD (
+MAHD VARCHAR2(10), MASP VARCHAR2(10), SOLUONG NUMBER,
+ISDELETE NUMBER(1) DEFAULT 0 CHECK (ISDELETE IN (0,1)), PRIMARY KEY (MAHD, MASP),
+CONSTRAINT FK_CTHD_HD FOREIGN KEY (MAHD) REFERENCES HOADON(MAHD), CONSTRAINT FK_CTHD_SP FOREIGN KEY (MASP) REFERENCES SANPHAM(MASP)
+);
+
+
+
+-- Thêm d? li?u vào b?ng CHINHANH
+INSERT INTO CHINHANH (MACHINHANH, TENCHINHANH, DIACHI, SODIENTHOAI) VALUES ('CN1', 'Chi nhánh TP.HCM', '123 Lê L?i, Qu?n 1, TP.HCM', '02812345678');
+
+INSERT INTO CHINHANH (MACHINHANH, TENCHINHANH, DIACHI, SODIENTHOAI) VALUES
+  ('CN2', 'Chi nhánh Hà N?i', '456 Tr?n Duy Hung, C?u Gi?y, Hà N?i', '02412345678');
+
+INSERT INTO CHINHANH (MACHINHANH, TENCHINHANH, DIACHI, SODIENTHOAI) VALUES
+11
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+
+1.4.2. Phân quy?n: (t? thêm s? vô TRUONGCN v?i NHANVIEN nha)
+B?ng 3. Phân quy?n
+-- T?O NGU?I DÙNG
+CREATE USER GiamDoc IDENTIFIED BY giamdoc; CREATE USER QuanLy1 IDENTIFIED BY quanly1;
+CREATE USER NhanVien1 IDENTIFIED BY nhanvien1; CREATE USER QuanLy2 IDENTIFIED BY quanly2; CREATE USER QuanLy3 IDENTIFIED BY quanly3;
+CREATE USER NhanVien2 IDENTIFIED BY nhanvien2; CREATE USER NhanVien3 IDENTIFIED BY nhanvien3;
+
+-- C?P QUY?N K?T N?I CHO T?T C? USER
+GRANT CONNECT TO GiamDoc, QuanLy1, NhanVien1;
+GRANT CONNECT TO QuanLy2, QuanLy3, NhanVien2, NhanVien3;
+
+
+-- PHÂN QUY?N CHO GIAMDOC: SELECT, INSERT, UPDATE T?T C? CÁC B?NG GRANT SELECT, INSERT, UPDATE ON SANPHAM TO GiamDoc;
+GRANT SELECT, INSERT, UPDATE ON TONKHO TO GiamDoc; GRANT SELECT, INSERT, UPDATE ON HOADON TO GiamDoc; GRANT SELECT, INSERT, UPDATE ON CTHD TO	GiamDoc; GRANT SELECT, INSERT, UPDATE ON KHACHHANG TO GiamDoc;
+GRANT SELECT, INSERT, UPDATE ON NHANVIEN_PUBLIC TO GiamDoc; GRANT SELECT, INSERT, UPDATE ON NHANVIEN_PRIVATE TO GiamDoc; GRANT SELECT, INSERT, UPDATE ON CHINHANH TO GiamDoc;
+
+-- PHÂN QUY?N CHO QUANLY1: SELECT, INSERT, UPDATE SANPHAM, TONKHO, HOADON, CTHD, KHACHHANG; SELECT NHANVIEN_PUBLIC, NHANVIEN_PRIVATE; SELECT NHANVIEN_PUBLIC và NHANVIEN_PRIVATE
+GRANT SELECT, INSERT, UPDATE ON SANPHAM TO QuanLy1; GRANT SELECT, INSERT, UPDATE ON TONKHO TO QuanLy1; GRANT SELECT, INSERT, UPDATE ON HOADON TO QuanLy1; GRANT SELECT, INSERT, UPDATE ON CTHD TO QuanLy1; GRANT SELECT, INSERT, UPDATE ON KHACHHANG TO QuanLy1; GRANT SELECT ON NHANVIEN_PUBLIC TO QuanLy1;
+GRANT SELECT ON NHANVIEN_PRIVATE TO QuanLy1;
+
+
+-- PHÂN QUY?N CHO NHANVIEN: SELECT, INSERT, UPDATE KHACHHANG, HOADON, CTHD; SELECT SANPHAM, TONKHO
+GRANT SELECT, INSERT, UPDATE ON KHACHHANG TO NhanVien1; GRANT SELECT, INSERT, UPDATE ON HOADON TO NhanVien1; GRANT SELECT, INSERT, UPDATE ON CTHD TO NhanVien1; GRANT SELECT ON SANPHAM TO NhanVien1;
+GRANT SELECT ON TONKHO TO NhanVien1;
+
+12
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+
+1.4.3. T?o Database link
+B?ng 4. T?o Database link
+-- CN1
+CREATE PUBLIC DATABASE LINK CN2_GiamDoc CONNECT TO GiamDoc IDENTIFIED BY
+giamdoc USING 'long_link';
+CREATE PUBLIC DATABASE LINK CN2_QuanLy1 CONNECT TO QuanLy2 IDENTIFIED BY
+quanly2 USING 'long_link';
+CREATE PUBLIC DATABASE LINK CN2_NhanVien1 CONNECT TO NhanVien2 IDENTIFIED BY
+nhanvien2 USING 'long_link';
+
+
+CREATE PUBLIC DATABASE LINK CN3_GiamDoc CONNECT TO GiamDoc IDENTIFIED BY
+giamdoc USING 'pnl_link';
+CREATE PUBLIC DATABASE LINK CN3_QuanLy1 CONNECT TO QuanLy1 IDENTIFIED BY
+quanly1 USING 'pnl_link';
+CREATE PUBLIC DATABASE LINK CN3_NhanVien1 CONNECT TO NhanVien3 IDENTIFIED BY
+nhanvien3 USING 'pnl_link';
+
+
+-- CN2
+CREATE PUBLIC DATABASE LINK CN1_GiamDoc CONNECT TO GiamDoc IDENTIFIED BY
+giamdoc USING 'haiha_link';
+CREATE PUBLIC DATABASE LINK CN1_QuanLy2 CONNECT TO QuanLy2 IDENTIFIED BY
+quanly2 USING 'haiha _link';
+CREATE PUBLIC DATABASE LINK CN1_NhanVien2 CONNECT TO NhanVien2 IDENTIFIED BY
+nhanvien2 USING 'haiha_link';
+
+
+CREATE PUBLIC DATABASE LINK CN3_GiamDoc CONNECT TO GiamDoc IDENTIFIED BY
+giamdoc USING 'manh_link';
+CREATE PUBLIC DATABASE LINK CN3_QuanLy2 CONNECT TO QuanLy2 IDENTIFIED BY
+quanly2 USING 'manh_link';
+CREATE PUBLIC DATABASE LINK CN3_NhanVien2 CONNECT TO NhanVien2 IDENTIFIED BY
+nhanvien2 USING 'manh_link';
+
+
+-- CN3
+CREATE PUBLIC DATABASE LINK CN1_GiamDoc CONNECT TO GiamDoc IDENTIFIED BY
+giamdoc USING 'haiha_link';
+CREATE PUBLIC DATABASE LINK CN1_QuanLy3 CONNECT TO QuanLy3 IDENTIFIED BY
+quanly3 USING 'haiha_link';
+CREATE PUBLIC DATABASE LINK CN1_NhanVien3 CONNECT TO NhanVien3 IDENTIFIED BY
+nhanvien3 USING 'haiha_link';
+
+13
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+
+1.5. Câu truy v?n
+
+1.5.1. (Th?c hi?n ? CN1) Giám d?c tìm nhân viên xu?t s?c nh?t nam 2024 c?a m?i chi nhánh (doanh thu cao nh?t)
+
+K?t qu?
+
+
+
+
+
+14
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+Hình 1-1. K?t qu? câu truy v?n s? 1
+1.5.2. (Th?c hi?n ? CN1) Giám d?c th?ng kê doanh thu theo t?ng chi nhánh trong nam 2024, sau dó tính t?ng doanh thu c?a h? th?ng.
+
+
+K?t qu?
+
+
+Hình 1-2. K?t qu? câu truy v?n s? 2
+
+
+15
+
+IS211.P21 - Co s? d? li?u phân tán
+1.5.3. (Th?c hi?n ? CN1) Giám d?c tìm ra khách hàng ti?m nang dã mua hàng t? 2 chi nhánh tr? lên
+
+K?t qu?
+
+
+Hình 1-3. K?t qu? câu truy v?n s? 3
+1.5.4. (Th?c hi?n ? CN1) Giám d?c th?ng kê m?c luong trung bình tr? cho m?t nhân viên t?i m?i chi nhánh.
+
+16
+
+IS211.P21 - Co s? d? li?u phân tán
+
+K?t qu?
+
+
+Hình 1-4. K?t qu? câu truy v?n s? 4
+1.5.5. (Th?c hi?n ? CN2) Nhân viên tìm các s?n ph?m còn hang thu?c danh m?c 'V?t c?u lông' có giá trên 2 tri?u du?i 3 tri?u.
+
+
+17
+
+IS211.P21 - Co s? d? li?u phân tán
+
+AND S.GIABAN > 2000000 AND S.GIABAN < 3000000 AND S.ISDELETE = 0
+)
+GROUP BY MASP, TENSANPHAM, GIABAN ORDER BY TENSANPHAM;
+SELECT
+MASP, TENSANPHAM, GIABAN,
+SUM(CASE WHEN MACHINHANH = 'CN1' THEN SOLUONG ELSE 0 END) AS CN1, SUM(CASE WHEN MACHINHANH = 'CN2' THEN SOLUONG ELSE 0 END) AS CN2, SUM(CASE WHEN MACHINHANH = 'CN3' THEN SOLUONG ELSE 0 END) AS CN3, SUM(SOLUONG) AS TONG
+FROM (
+SELECT T.MASP, S.TENSANPHAM, S.GIABAN, T.MACHINHANH, T.SOLUONG FROM CN1.TONKHO@CN1_NhanVien2 T
+JOIN CN1.SANPHAM@CN1_NhanVien2 S ON T.MASP = S.MASP WHERE T.TINHTRANG = 'Còn Hàng'
+AND S.DANHMUC = 'V?t c?u lông'
+AND S.GIABAN > 2000000 AND S.GIABAN < 3000000 AND S.ISDELETE = 0
+UNION ALL
+SELECT T.MASP, S.TENSANPHAM, S.GIABAN, T.MACHINHANH, T.SOLUONG FROM CN2.TONKHO T
+JOIN CN2.SANPHAM S ON T.MASP = S.MASP WHERE T.TINHTRANG = 'Còn Hàng'
+AND S.DANHMUC = 'V?t c?u lông'
+AND S.GIABAN > 2000000 AND S.GIABAN < 3000000 AND S.ISDELETE = 0
+UNION ALL
+SELECT T.MASP, S.TENSANPHAM, S.GIABAN, T.MACHINHANH, T.SOLUONG FROM CN3.TONKHO@CN3_NhanVien2 T
+JOIN CN3.SANPHAM@CN3_NhanVien2 S ON T.MASP = S.MASP WHERE T.TINHTRANG = 'Còn Hàng'
+AND S.DANHMUC = 'V?t c?u lông'
+AND S.GIABAN > 2000000 AND S.GIABAN < 3000000 AND S.ISDELETE = 0
+)
+GROUP BY MASP, TENSANPHAM, GIABAN ORDER BY TENSANPHAM;
+
+
+K?t qu?
+
+
+
+
+
+
+
+
+
+18
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+Hình 1-5. K?t qu? câu truy v?n s? 5
+1.5.6. (Th?c hi?n ? CN2) Giám d?c tìm khách hàng dã mua t?t c? s?n ph?m t? hãng VNB
+
+K?t qu?
+
+
+
+19
+
+IS211.P21 - Co s? d? li?u phân tán
+1.5.7. (Th?c hi?n ? CN2) Giám d?c tìm ra chi nhánh có m?c tang tru?ng doanh thu t?t nh?t nam 2024 (doanh thu c? nam so v?i doanh thu 6 tháng d?u tiên)
+WITH DOANHTHU AS (
+SELECT 'CN1' AS MACHINHANH, 'FULL' AS KY, SUM(TONGTIEN) AS DOANHTHU FROM CN1.HOADON@CN1_GiamDoc
+WHERE EXTRACT(YEAR FROM NGAYTAO) = 2024 AND ISDELETE = 0 UNION ALL
+SELECT 'CN2' AS MACHINHANH, 'FULL', SUM(TONGTIEN) FROM CN2.HOADON
+WHERE EXTRACT(YEAR FROM NGAYTAO) = 2024 AND ISDELETE = 0 UNION ALL
+SELECT 'CN3' AS MACHINHANH, 'FULL', SUM(TONGTIEN) FROM CN3.HOADON@CN3_GiamDoc
+WHERE EXTRACT(YEAR FROM NGAYTAO) = 2024 AND ISDELETE = 0 UNION ALL
+SELECT 'CN1' AS MACHINHANH, 'FIRST6', SUM(TONGTIEN) FROM CN1.HOADON@CN1_GiamDoc
+  WHERE EXTRACT(YEAR FROM NGAYTAO) = 2024 AND EXTRACT(MONTH FROM NGAYTAO) BETWEEN 1 AND 6 AND ISDELETE = 0
+UNION ALL
+SELECT 'CN2' AS MACHINHANH, 'FIRST6', SUM(TONGTIEN) FROM CN2.HOADON
+  WHERE EXTRACT(YEAR FROM NGAYTAO) = 2024 AND EXTRACT(MONTH FROM NGAYTAO) BETWEEN 1 AND 6 AND ISDELETE = 0
+UNION ALL
+SELECT 'CN3' AS MACHINHANH, 'FIRST6', SUM(TONGTIEN) FROM CN3.HOADON@CN3_GiamDoc
+  WHERE EXTRACT(YEAR FROM NGAYTAO) = 2024 AND EXTRACT(MONTH FROM NGAYTAO) BETWEEN 1 AND 6 AND ISDELETE = 0
+)
+
+
+SELECT MACHINHANH,
+MAX(CASE WHEN KY = 'FULL' THEN DOANHTHU ELSE 0 END) AS DOANHTHU_NAM, MAX(CASE WHEN KY = 'FIRST6' THEN DOANHTHU ELSE 0 END) AS
+DOANHTHU_6THANG,
+MAX(CASE WHEN KY = 'FULL' THEN DOANHTHU ELSE 0 END) -
+        MAX(CASE WHEN KY = 'FIRST6' THEN DOANHTHU ELSE 0 END) AS TANGTRUONG FROM DOANHTHU
+GROUP BY MACHINHANH ORDER BY TANGTRUONG DESC FETCH FIRST 1 ROW ONLY;
+K?t qu?
+
+
+
+
+
+
+20
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+Hình 1-6. K?t qu? câu truy v?n s? 7
+1.5.8. (Th?c hi?n ? CN3) Qu?n lý li?t kê s? lu?ng các nhân viên làm vi?c t?i t?ng chi nhánh
+
+K?t qu?
+
+
+Hình 1-7. K?t qu? câu truy v?n s? 8
+1.5.9. (Th?c hi?n ? CN3) Nhân viên tìm s?n ph?m h?t hàng ? CN3 nhung còn hàng ? CN1 và CN2.
+
+21
+
+IS211.P21 - Co s? d? li?u phân tán
+
+K?t qu?
+
+
+Hình 1-8. K?t qu? câu truy v?n s? 9
+1.5.10. (Th?c hi?n t?i CN3) Giám d?c th?ng kê Top 5 s?n ph?m bán ch?y nh?t toàn h? th?ng
+
+
+22
+
+IS211.P21 - Co s? d? li?u phân tán
+
+K?t qu?
+
+
+Hình 1-9. K?t qu? câu truy v?n s? 10
+
+2. VI?T HÀM, TH? T?C VÀ RÀNG BU?C TOÀN V?N
+
+2.1. Function
+
+2.1.1. Function th?ng kê mua hàng khách hàng trên toàn h? th?ng
+
+
+
+
+
+
+v_count_cn1NUMBER:=0;v_sum_cn1NUMBER:=0;v_count_cn2NUMBER:=0;v_sum_cn2NUMBER:=0;v_count_cn3NUMBER:=0;v_sum_cn3NUMBER:=0;v_total_hdNUMBER:=0;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+23
+
+IS211.P21 - Co s? d? li?u phân tán
+
+BEGIN
+SELECT COUNT(*), NVL(SUM(TONGTIEN), 0)
+INTO v_count_cn2, v_sum_cn2 FROM HOADON
+  WHERE MAKH = p_makh AND ISDELETE = 0; EXCEPTION WHEN OTHERS THEN
+v_count_cn2 := 0;
+  v_sum_cn2 := 0; END;
+
+-- CN3 BEGIN
+SELECT COUNT(*), NVL(SUM(TONGTIEN), 0)
+INTO v_count_cn3, v_sum_cn3 FROM CN3.HOADON@CN3_GiamDoc
+  WHERE MAKH = p_makh AND ISDELETE = 0; EXCEPTION WHEN OTHERS THEN
+v_count_cn3 := 0;
+  v_sum_cn3 := 0; END;
+-- T?ng
+v_total_hd := v_count_cn1 + v_count_cn2 + v_count_cn3; v_total_tien := v_sum_cn1 + v_sum_cn2 + v_sum_cn3;
+-- In k?t qu?
+DBMS_OUTPUT.PUT_LINE('--- TH?NG KÊ CHO KHÁCH HÀNG: ' || p_makh || ' ---');
+DBMS_OUTPUT.PUT_LINE('CN1: ' || v_count_cn1 || ' hóa don - ' ||
+TO_CHAR(v_sum_cn1, 'FM999G999G999G999G999') || ' VNÐ');
+DBMS_OUTPUT.PUT_LINE('CN2: ' || v_count_cn2 || ' hóa don - ' ||
+TO_CHAR(v_sum_cn2, 'FM999G999G999') || ' VNÐ');
+DBMS_OUTPUT.PUT_LINE('CN3: ' || v_count_cn3 || ' hóa don - ' ||
+TO_CHAR(v_sum_cn3, 'FM999G999G999') || ' VNÐ');
+DBMS_OUTPUT.PUT_LINE('=> T?NG: ' || v_total_hd || ' hóa don - ' ||
+TO_CHAR(v_total_tien, 'FM999G999G999G999G999') || ' VNÐ');
+
+
+  RETURN v_total_tien; END;
+/
+
+
+SET SERVEROUTPUT ON; DECLARE
+  tong_tien NUMBER; BEGIN
+tong_tien := ThongKeMuaHangKhachHang('KH0001');
+
+24
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+
+2.2. Procedure
+
+2.2.1. Procedure Thêm 1 khách hàng m?i b?t kì vào 1 chi nhánh b?t kì s? d?ng b? v?i các chi nhánh còn l?i
+CREATE OR REPLACE PROCEDURE DongBoKhachHang(
+p_makh   IN VARCHAR2,
+p_hoten IN VARCHAR2, p_diachi IN VARCHAR2, p_sdt    IN VARCHAR2,
+p_tongtien IN NUMBER DEFAULT 0
+) IS
+v_exists NUMBER := 0; v_da_ton_tai BOOLEAN := FALSE;
+BEGIN
+DBMS_OUTPUT.PUT_LINE('=== B?T Ð?U Ð?NG B?  KHÁCH HÀNG: ' || p_makh || '
+===');
+
+-- CN2 (local) BEGIN
+SELECT COUNT(*) INTO v_exists FROM KHACHHANG WHERE MAKH = p_makh;
+IF v_exists = 0 THEN
+       INSERT INTO KHACHHANG(MAKH, HOTEN, DIACHI, SODIENTHOAI, TONGTIEN, ISDELETE)
+VALUES (p_makh, p_hoten, p_diachi, p_sdt, p_tongtien, 0);
+  DBMS_OUTPUT.PUT_LINE('Ðã thêm vào chi nhánh hi?n t?i (CN2)'); ELSE
+DBMS_OUTPUT.PUT_LINE('Khách hàng dã t?n t?i t?i CN2'); v_da_ton_tai := TRUE;
+END IF;
+EXCEPTION WHEN OTHERS THEN
+  DBMS_OUTPUT.PUT_LINE('L?i khi x? lý t?i CN2'); END;
+
+-- CN1 BEGIN
+SELECT COUNT(*) INTO v_exists FROM CN1.KHACHHANG@CN1_GiamDoc WHERE MAKH =
+p_makh;
+IF v_exists = 0 THEN
+       INSERT INTO CN1.KHACHHANG@CN1_GiamDoc(MAKH, HOTEN, DIACHI, SODIENTHOAI, TONGTIEN, ISDELETE)
+VALUES (p_makh, p_hoten, p_diachi, p_sdt, p_tongtien, 0);
+  DBMS_OUTPUT.PUT_LINE('Ð?ng b? vào CN1'); ELSE
+DBMS_OUTPUT.PUT_LINE('Khách hàng dã t?n t?i t?i CN1'); v_da_ton_tai := TRUE;
+END IF;
+EXCEPTION WHEN OTHERS THEN
+  DBMS_OUTPUT.PUT_LINE('Không th? truy c?p ho?c d?ng b? CN1'); END;
+
+-- CN3 BEGIN
+25
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+
+2.3. Ràng bu?c toàn v?n
+Trigger: Ki?m tra s? lu?ng s?n ph?m t?n kho tru?c khi bán.
+
+B?i c?nh: CTHD, HOADON, NHANVIEN_PUBLIC, TONKHO
+N?i dung: ? c ? CTHD, ? h ? HOADON, n ? NHANVIEN_PUBLIC, t ? TONKHO: c.MAHD=h.MAHD ? h.MANV=n.MANV ? c.MASP=t.MASP ? n.MACN=t.MACN
+=> c.SOLUONG = t.SOLUONG
+
+2.3.1. B?ng t?m ?nh hu?ng
+
+B?ngThêmXóaS?aCTHD+-+(SOLUONG)HOADON---NHANVIEN_PUBLIC---
+26
+
+IS211.P21 - Co s? d? li?u phân tán
+
+TONKHO---
+
+
+
+
+Trigger : C?p nh?t s? lu?ng s?n ph?m t?n kho sau khi bán
+
+B?i c?nh: CTHD, HOADON, NHANVIEN_PUBLIC, TONKHO
+
+N?i dung : ? c ? CTHD, ? h ? HOADON, n ? NHANVIEN_PUBLIC, t ? TONKHO: c.MAHD=h.MAHD ? h.MANV=n.MANV ? c.MASP=t.MASP ? n.MACN=t.MACN
+=> t.SOLUONG := t.SOLUONG - C.SOLUONG , t.TINHTRANG ='H?t hàng' if
+t.SOLUONG = 0 else t.TINHTRANG ='Còn hàng'
+
+B?ng t?m ?nh hu?ng:
+
+B?ngThêmXóaS?aCTHD+--HOADON---NHANVIEN_PUBLIC---TONKHO--+(SOLUONG,
+TINHTRANG,27
+
+IS211.P21 - Co s? d? li?u phân tán
+
+NGAYCAPNHAT)
+
+
+
+
+3. CÁC M?C CÔ L?P (ISOLATION LEVEL) TRONG MÔI TRU?NG PHÂN TÁN
+3.1. Lost update
+
+3.1.1. Mô t? tình hu?ng
+T?i chi nhánh CN3, qu?n lý (Session 1) dang x? lý hóa don bán s?n ph?m SP0001 cho khách nên h? th?ng gi?m 1 s?n ph?m kh?i kho. Cùng lúc dó, giám d?c CN1 (Session 2) phát hi?n có 2 s?n ph?m SP0001 trong kho b? hu h?i do ?m m?c ? c?p nh?t d? lo?i b? 2 s?n ph?m này kh?i t?n kho.
+C? hai thao tác d?u d?a vào cùng m?t giá tr? t?n kho ban d?u (70), nhung c?p nh?t riêng bi?t mà không bi?t d?n nhau.
+K?t qu?: ch? m?t c?p nh?t du?c gi?, c?p nh?t còn l?i b? m?t (overwritten) ? Lost Update x?y ra.
+
+
+
+
+
+
+28
+
+IS211.P21 - Co s? d? li?u phân tán
+3.1.2. Minh h?a
+B?ng 5. Minh h?a tình hu?ng Lost update
+
+Th?i di?mSession 1 (Qu?n lý)Session 2 (Giám d?c)Gi?i thícht0ALTER SESSION SET ISOLATION_LEVEL = READ COMMITTED;ALTER SESSION SET ISOLATION_LEVEL = READ COMMITTED;
+
+COMMIT;C? hai giao d?ch dùng m?c cô l?p m?c d?nh - không khóa dòngt1SELECT * FROM CN3.TONKHO WHERE MASP
+= 'SP0001';
+SOLUONG	70Xem s? lu?ng s?n ph?m SP0001 trong kho CN2t2UPDATE CN3.TONKHO SET SOLUONG = 69
+WHERE MASP = 'SP0001';No actionSession 1 gi?m 1 s?n ph?m do bán cho khácht3(Chua commit)UPDATE
+CN3.TONKHO@CN3_GiamDoc SET SOLUONG = 68
+WHERE MASP = 'SP0001';Session 2 c?p nh?t gi?m 2 s?n ph?m do hu h?ng - không bi?t r?ng Session 1 dã c?p nh?t tru?c dót4COMMIT;(Chua commit)Session 1 hoàn t?t giao d?ch và ghi d? li?u (SOLUONG = 69)t5(Ðã commit)COMMIT;Session 2 commit ? ghi dè SoLuong thành 68t6SELECT SOLUONG FROM CN3.TONKHO
+WHERE MASP = 'SP0001';
+------------------ SOLUONG	68K?t qu?: 68 ? m?t c?p nh?t gi?m 1 c?a Session 1
+
+3.1.3. Gi?i pháp
+Gi?i pháp: Dùng SERIALIZABLE
+
+
+29
+
+IS211.P21 - Co s? d? li?u phân tán
+B?ng 6. Gi?i pháp cho tình hu?ng Lost update
+
+Th?i
+di?mSession 1 (Qu?n lý)Session 2 (Giám d?c)Gi?i thícht0ALTER SESSION SET ISOLATION_LEVEL = SERIALIZABLE;ALTER SESSION SET ISOLATION_LEVEL = SERIALIZABLE;Thi?t l?p m?c cách ly cao nh?t d? ngan l?i ghi dèt1SELECT * FROMXem	s?	lu?ng	s?nCN3.TONKHO WHERE MASP
+= 'SP0001';ph?m	SP0001	trong------------kho CN2SOLUONG	70t1UPDATE CN3.TONKHO SET SOLUONG = 69 WHERE MASP =
+'SP0001';No actionSession 1 gi?m 1 s?n ph?mt2(Chua commit)UPDATE
+CN3.TONKHO@CN3_GiamDoc SET SOLUONG = 68
+WHERE MASP = 'SP0001';Oracle ki?m tra và phát hi?n xung d?t, vì dòng này dã b? thay d?i trong phiên chua committ3COMMIT;ORA-08177: can't
+serialize access for this transactionSession 2 b? l?i ? không th? ghi dè d? li?u, d?m b?o an toànt4COMMIT;t5SELECT SOLUONG FROM CN3.TONKHO WHERE MASP = 'SP0001';K?t qu?: 69 ? gi? dúng	c?p	nh?t	c?a
+Session 1, không m?tSOLUONG	69d? li?u
+
+3.2. Phantom Read
+
+3.2.1. Mô t? tình hu?ng
+Qu?n lý t?i chi nhánh CN3 mu?n th?ng kê s? lu?ng hóa don trong tháng 5 d? t?ng h?p báo cáo doanh thu. Qu?n lý th?c hi?n truy v?n và th?y có 27304 hóa don. Trong lúc dó, m?t nhân viên khác t?i CN3 dang t?o hóa don m?i cho khách, hóa don du?c ghi nh?n
+
+
+30
+
+IS211.P21 - Co s? d? li?u phân tán
+cung thu?c tháng 5 và du?c commit. Qu?n lý (trong cùng phiên giao d?ch) th?c hi?n l?i truy v?n y chang tru?c dó d? xu?t file báo cáo ? l?n này th?y 27305 hóa don.
+? Phantom Read x?y ra.
+
+3.2.2. Minh h?a
+B?ng 7. Minh h?a cho tình hu?ng Phantom Read
+
+Th?i
+di?mSession 1 (Qu?n lý)Session 2 (Giám d?c)Gi?i thícht0ALTER SESSION SET ISOLATION_LEVEL = READ COMMITTED;ALTER SESSION SET ISOLATION_LEVEL = READ COMMITTED;C? hai session dùng m?c cô l?p m?c d?nht1SELECT COUNT(H.MAHD) AS SOHOADON
+FROM CN3.HOADON H
+WHERE MONTH(NGAYTAO) = 5;
+
+27304No actionQu?n lý ghi nh?n có x hóa don trong tháng 5t2No actionINSERT INTO
+CN3.HOADON@CN3_GiamDoc (MAHD, MANV, MAKH, NGAYTAO, TONGTIEN, ISDELETE) VALUES ('HD00000', 'NV0721', 'KH0987', TO_DATE('2025/05/27',
+'yyyy/mm/dd'), 0, 0);Giám d?c t?o hóa don m?it3No actionCOMMIT;Hóa don m?i du?c ghi nh?n - cung thu?c tháng 5t4SELECT COUNT(H.MAHD) FROM CN3.HOADON H
+WHERE MONTH(NGAYTAO) = 5;
+-------------------
+27305No actionQu?n lý truy v?n l?i y chang ? k?t qu? khác v?i l?n d?u dù cùng m?t transaction
+
+3.2.3. Gi?i pháp
+S? d?ng Serializable
+31
+
+IS211.P21 - Co s? d? li?u phân tán
+B?ng 8. Gi?i pháp cho tình hu?ng Phantom Read
+
+Th?i
+di?mSession 1 (Qu?n lý)Session 2 (Nhân viên)Gi?i thícht0ALTER SESSION SET ISOLATION_LEVEL = SERIALIZABLE;ALTER SESSION SET ISOLATION_LEVEL = SERIALIZABLE;C? hai dùng m?c cô l?p cao nh?tt1SELECT COUNT(H.MAHD) FROM CN3.HOADON H
+WHERE MONTH(NGAYTAO) = 5;
+
+27304No actionQu?n lý th?ng kê s? hóa don tháng 5t2INSERT INTO
+CN3.HOADON@CN3_GiamDoc (MAHD, MANV, MAKH, NGAYTAO, TONGTIEN, ISDELETE) VALUES ('HD00000', 'NV0721', 'KH0987', TO_DATE('2025/05/27',
+'yyyy/mm/dd'), 0, 0);Giám d?c c? g?ng thêm hóa don m?it3Oracle t? ch?i do ph?m vi d? li?u dã b? d?c - ngan ch?n thay d?it4SELECT COUNT(H.MAHD) FROM CN3.HOADON H
+WHERE MONTH(NGAYTAO) = 5;
+
+27304Không xu?t hi?n d? li?u "bóng ma"3.3. Dirty Read
+Trong h? qu?n tr? co s? d? li?u Oracle, m?c cô l?p m?c d?nh là read committed vì v?y không bao gi? có tru?ng h?p Dirty Read.
+3.4. Unrepeatable Read
+
+3.4.1. Mô t? tình hu?ng
+* Nhân viên t?i CN2 (Session 1) m? giao di?n s?n ph?m d? tu v?n cho khách hàng c?n mua s? lu?ng l?n SP0002. H? th?ng hi?n th? r?ng s?n ph?m SP0002 t?i CN2 dã h?t mà còn 12 cái trong kho c?a CN1. Nên nhân viên này dã gi?i thi?u cho khách sang CN1.
+
+32
+
+IS211.P21 - Co s? d? li?u phân tán
+* Cùng lúc dó, giám d?c t?i CN1 (Session 2) c?p nh?t t?n kho còn 1 và COMMIT.
+
+* Khi ki?m tra l?i, h? th?ng báo s?n ph?m SP0002 t?i kho CN1 còn 1 s?n ph?m.
+
+3.4.2. Minh h?a
+B?ng 9. Minh h?a tình hu?ng Unrepeatable Read
+
+Th?i
+di?mSession 1 (Nhân viên t?i
+CN2)Session 2 (GiamDoc)Gi?i thícht0ALTER SESSION SET ISOLATION_LEVEL = READ COMMITTED;ALTER SESSION SET ISOLATION_LEVEL = READ COMMITTED;C? hai session d?u s? d?ng m?c cô l?p m?c d?nh là READ COMMITTED, cho
+phép d?c d? li?u dã commit
+c?a các giao d?ch khác.t1SELECT * FROM
+CN1.TONKHO@CN1_NhanVien2 WHERE MASP = 'SP0002';
+------------------------ SOLUONG	12No actionNhân viên t?i CN2 (Session 1) truy v?n t?n kho s?n ph?m SP0002 t?i CN1 ?
+ghi nh?n còn 12 s?n ph?m.t2No actionUPDATE CN1.TONKHO SET SOLUONG = 1 WHERE MASP = 'SP0002';Giám d?c t?i CN1 (Session 2) c?p nh?t s? lu?ng SP0002 xu?ng 1 và
+COMMIT.t3COMMIT;t4SELECT * FROM
+CN1.TONKHO@CN1_NhanVien2 WHERE MASP = 'SP0002';
+------------------------ SOLUONG	1No actionSession 1 d?c l?i d? li?u t?n kho SP0002 t?i CN1 ? k?t qu? là 1, khác v?i k?t qu? ban d?u (2) ? x?y ra
+l?i Unrepeatable Read.
+
+3.4.3. Gi?i pháp
+B?ng 10. Gi?i pháp cho tình hu?ng Unrepeatable Read
+
+Th?i
+di?mSession 1 (Nhân viên t?i CN2)Session 2 (GiamDoc)Gi?i thícht0ALTER SESSION SET ISOLATION_LEVEL = SERIALIZABLE;ALTER SESSION SET ISOLATION_LEVEL = SERIALIZABLE;C? hai session d?u d?t m?c ISOLATION_LEVEL =
+SERIALIZABLE d? d?m
+33
+
+IS211.P21 - Co s? d? li?u phân tán
+
+b?o d? li?u không thay d?i
+trong su?t transaction.t1SELECT * FROM
+CN1.TONKHO@CN1_NhanVien2 WHERE MASP = 'SP0002';
+------------------------
+SOLUONG	12Session 1 truy v?n t?n kho SP0002 t?i CN1 và ghi nh?n còn 12 s?n ph?m.t2UPDATE CN1.TONKHO SET SOLUONG = 1 WHERE MASP = 'SP0002';Session 2 c? g?ng c?p nh?t
+s? lu?ng s?n ph?m SP0002 v? 1 t?i CN1t3ORA-08177: can't
+serialize access for this transactionOracle phát hi?n d? li?u dã b? d?c b?i m?t transaction khác chua k?t thúc ? t? ch?i ghi và tr? v? l?i ORA-
+08177.t4SELECT * FROM
+CN1.TONKHO@CN1_NhanVien2 WHERE MASP = 'SP0002';
+-------------------------- SOLUONG	12Session 1 d?c l?i d? li?u SP0002 v?n th?y 12 s?n ph?m nhu ban d?u ? không x?y ra
+Unrepeatable Read.T5COMMIT;Session 1 k?t thúc giao d?ch b?ng COMMIT; sau dó các session khác m?i có th? c?p
+nh?t dòng dó.
+
+3.5. Deadlock
+
+3.5.1. Mô t? tình hu?ng
+* Qu?n lý CN3 (QuanLy3) c?p nh?t s?n ph?m SP0001, sau dó chuy?n sang SP0002.
+* Giám d?c (GiamDoc) cung c?p nh?t, nhung ngu?c th? t?: SP0002 tru?c r?i SP0001.
+3.5.2. Minh h?a
+
+Th?i
+di?mSession 1 (Qu?n lý t?i
+CN3)Session 2 (Giám d?c)Gi?i thích
+34
+
+IS211.P21 - Co s? d? li?u phân tán
+
+t0ALTER SESSION SET ISOLATION_LEVEL = READ
+COMMITTED;ALTER SESSION SET ISOLATION_LEVEL = READ
+COMMITTED;Dùng m?c m?c d?nht1UPDATE CN3.SANPHAM SET GIABAN = 2000000
+WHERE MASP = 'SP0001';No actionQuanLy3 gi? khóa SP001t2(Gi? SP0001)UPDATE
+CN3.SANPHAM@CN3_GiamDoc SET GIABAN = 1500000 WHERE MASP = 'SP0002';GiamDoc gi? khóa SP0002t3UPDATE CN3.SANPHAM SET GIABAN = 2200000 WHERE MASP = 'SP0002';(Gi? SP0002)QuanLy3	ch? SP0002 ? b? ch?nt4(Ch? SP0002)UPDATE
+CN3.SANPHAM@CN3_GiamDoc SET GIABAN = 2100000 WHERE MASP = 'SP0001';GiamDoc	ch? SP0001 ? b? ch?nt5DEADLOCK chu?n do khóa chéo SP0001 ? SP0002
+
+3.5.3. Gi?i pháp
+Ð? gi?i quy?t deadlock, ch? c?n th?c hi?n commit.
+
+4. TH?C HI?N T?I UU HÓA TRUY V?N TRÊN MÔI TRU?NG PHÂN TÁN
+
+4.1. Câu truy v?n SQL chua t?i uu
+Li?t kê thông tin hóa don (mã hóa don, tên s?n ph?m, tên khách hàng, d?a ch? khách hàng, t?ng ti?n, ngày t?o, s? lu?ng) c?a CN1 trong nam 2024 có t?ng ti?n trên 5 tri?u và bán s?n ph?m thu?c thuong hi?u Yonex.
+
+
+35
+
+IS211.P21 - Co s? d? li?u phân tán
+
+NV.MACHINHANH AS MACHINHANH, H.ISDELETE AS HD_DEL, C.ISDELETE AS CTHD_DEL, SP.ISDELETE AS SP_DEL, KH.ISDELETE AS KH_DEL, NV.ISDELETE AS NV_DEL, SP.THUONGHIEU AS THUONGHIEU
+  FROM CN1.HOADON H, CN1.CTHD C, CN1.SANPHAM SP, CN1.KHACHHANG KH, CN1.NHANVIEN_PUBLIC NV
+WHERE H.MAHD = C.MAHD AND C.MASP = SP.MASP AND H.MAKH = KH.MAKH AND H.MANV = NV.MANV
+
+UNION ALL
+
+
+-- CN2 SELECT
+H.MAHD, SP.TENSANPHAM, C.SOLUONG,
+KH.HOTEN, KH.DIACHI, H.TONGTIEN, H.NGAYTAO, NV.MACHINHANH, H.ISDELETE, C.ISDELETE, SP.ISDELETE, KH.ISDELETE, NV.ISDELETE, SP.THUONGHIEU
+FROM CN2.HOADON@CN2_GiamDoc H, CN2.CTHD@CN2_GiamDoc C, CN2.SANPHAM@CN2_GiamDoc SP, CN2.KHACHHANG@CN2_GiamDoc KH, CN2.NHANVIEN_PUBLIC@CN2_GiamDoc NV
+WHERE H.MAHD = C.MAHD AND C.MASP = SP.MASP AND H.MAKH = KH.MAKH AND H.MANV = NV.MANV
+
+UNION ALL
+
+
+-- CN3 SELECT
+H.MAHD, SP.TENSANPHAM, C.SOLUONG,
+KH.HOTEN, KH.DIACHI, H.TONGTIEN, H.NGAYTAO, NV.MACHINHANH, H.ISDELETE, C.ISDELETE, SP.ISDELETE, KH.ISDELETE, NV.ISDELETE, SP.THUONGHIEU
+FROM CN3.HOADON@CN3_GiamDoc H, CN3.CTHD@CN3_GiamDoc C, CN3.SANPHAM@CN3_GiamDoc SP, CN3.KHACHHANG@CN3_GiamDoc KH, CN3.NHANVIEN_PUBLIC@CN3_GiamDoc NV
+WHERE H.MAHD = C.MAHD AND C.MASP = SP.MASP AND H.MAKH = KH.MAKH AND H.MANV = NV.MANV
+)
+WHERE HD_DEL = 0 AND CTHD_DEL = 0 AND SP_DEL = 0 AND KH_DEL = 0 AND NV_DEL = 0
+AND TONGTIEN > 5000000
+AND EXTRACT(YEAR FROM NGAYTAO) = 2024 AND THUONGHIEU = 'Yonex'
+AND MACHINHANH = 'CN1';
+
+
+
+
+
+
+
+36
+
+IS211.P21 - Co s? d? li?u phân tán
+4.2. Th?c hi?n EXPLAIN câu truy v?n
+-- EXPLAIN k? ho?ch th?c thi EXPLAIN PLAN FOR
+SELECT * FROM (
+-- CN1 SELECT
+H.MAHD AS MAHD, SP.TENSANPHAM AS TENSANPHAM, C.SOLUONG AS SOLUONG, KH.HOTEN AS TEN_KHACH, KH.DIACHI AS DIACHI_KH, H.TONGTIEN AS TONGTIEN, H.NGAYTAO AS NGAYTAO, NV.MACHINHANH AS MACHINHANH, H.ISDELETE AS HD_DEL, C.ISDELETE AS CTHD_DEL, SP.ISDELETE AS SP_DEL, KH.ISDELETE AS KH_DEL, NV.ISDELETE AS NV_DEL, SP.THUONGHIEU AS THUONGHIEU
+  FROM CN1.HOADON H, CN1.CTHD C, CN1.SANPHAM SP, CN1.KHACHHANG KH, CN1.NHANVIEN_PUBLIC NV
+WHERE H.MAHD = C.MAHD AND C.MASP = SP.MASP AND H.MAKH = KH.MAKH AND H.MANV = NV.MANV
+
+UNION ALL
+
+
+-- CN2 SELECT
+H.MAHD, SP.TENSANPHAM, C.SOLUONG,
+KH.HOTEN, KH.DIACHI, H.TONGTIEN, H.NGAYTAO, NV.MACHINHANH, H.ISDELETE, C.ISDELETE, SP.ISDELETE, KH.ISDELETE, NV.ISDELETE, SP.THUONGHIEU
+FROM CN2.HOADON@CN2_GiamDoc H, CN2.CTHD@CN2_GiamDoc C, CN2.SANPHAM@CN2_GiamDoc SP, CN2.KHACHHANG@CN2_GiamDoc KH, CN2.NHANVIEN_PUBLIC@CN2_GiamDoc NV
+WHERE H.MAHD = C.MAHD AND C.MASP = SP.MASP AND H.MAKH = KH.MAKH AND H.MANV = NV.MANV
+
+UNION ALL
+
+
+-- CN3 SELECT
+H.MAHD, SP.TENSANPHAM, C.SOLUONG,
+KH.HOTEN, KH.DIACHI, H.TONGTIEN, H.NGAYTAO, NV.MACHINHANH, H.ISDELETE, C.ISDELETE, SP.ISDELETE, KH.ISDELETE, NV.ISDELETE, SP.THUONGHIEU
+FROM CN3.HOADON@CN3_GiamDoc H, CN3.CTHD@CN3_GiamDoc C,
+
+37
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+
+4.3. T?i uu hóa câu truy v?n c?c b?, phân tán
+
+4.3.1. T?i uu hoá câu truy v?n c?c b?
+4.3.1.1. Ð? th? truy v?n
+
+
+Hình 4-1. Ð? th? truy v?n
+=> Ð? th? truy v?n liên thông nên câu truy v?n dúng ng? nghia.
+B?ng 11. B?ng vi?t t?t
+
+T? vi?t t?tT? d?y d?HDQuan h? HOADONNVQuan h? NHANVIEN_PUBLICKHQuan h? KHACHHANG38
+
+IS211.P21 - Co s? d? li?u phân tán
+
+SPQuan h? SANPHAMKQK?t qu?
+
+4.3.1.2. T?i uu hoá câu truy v?n c?c b?
+Cây truy v?n ban d?u:
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Hình 4-2. Cây truy v?n ban d?u
+Cây truy v?n sau khi t?i uu toàn c?c:
+
+
+
+
+
+
+
+39
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+Hình 4-3. Cây truy vân t?i uu toàn c?c
+4.3.1.3. Câu truy v?n dã t?i uu
+
+40
+
+IS211.P21 - Co s? d? li?u phân tán
+
+FROM CN1.SANPHAM
+WHERE ISDELETE = 0 AND THUONGHIEU = 'Yonex') SP,
+
+
+(SELECT MANV
+FROM CN1.NHANVIEN_PUBLIC
+WHERE ISDELETE = 0 AND MACHINHANH = 'CN1') NV
+WHERE H.MAHD = C.MAHD AND C.MASP = SP.MASP AND H.MAKH = KH.MAKH AND H.MANV
+= NV.MANV UNION ALL
+-- CN2
+  SELECT H.MAHD, SP.TENSANPHAM, C.SOLUONG, KH.HOTEN, KH.DIACHI, H.TONGTIEN, H.NGAYTAO
+FROM
+(SELECT MAHD, TONGTIEN, NGAYTAO, MAKH, MANV FROM CN2.HOADON@CN2_GiamDoc
+WHERE ISDELETE = 0 AND TONGTIEN > 5000000 AND EXTRACT(YEAR FROM NGAYTAO)
+= 2024) H,
+
+
+(SELECT MAKH, HOTEN, DIACHI FROM CN2.KHACHHANG@CN2_GiamDoc WHERE ISDELETE = 0) KH,
+
+(SELECT MAHD, MASP, SOLUONG FROM CN2.CTHD@CN2_GiamDoc WHERE ISDELETE = 0) C,
+
+(SELECT MASP, TENSANPHAM FROM CN2.SANPHAM@CN2_GiamDoc
+WHERE ISDELETE = 0 AND THUONGHIEU = 'Yonex') SP,
+
+
+(SELECT MANV
+FROM CN2.NHANVIEN_PUBLIC@CN2_GiamDoc
+WHERE ISDELETE = 0 AND MACHINHANH = 'CN1') NV
+WHERE H.MAHD = C.MAHD AND C.MASP = SP.MASP AND H.MAKH = KH.MAKH AND H.MANV
+= NV.MANV UNION ALL
+-- CN3
+  SELECT H.MAHD, SP.TENSANPHAM, C.SOLUONG, KH.HOTEN, KH.DIACHI, H.TONGTIEN, H.NGAYTAO
+FROM
+(SELECT MAHD, TONGTIEN, NGAYTAO, MAKH, MANV FROM CN3.HOADON@CN3_GiamDoc
+WHERE ISDELETE = 0 AND TONGTIEN > 5000000 AND EXTRACT(YEAR FROM NGAYTAO)
+= 2024) H,
+
+
+(SELECT MAKH, HOTEN, DIACHI
+
+41
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+42
+
+IS211.P21 - Co s? d? li?u phân tán
+4.3.1.4. Th?i gian truy v?n khi chua t?i uu
+
+PLAN_TABLE_OUTPUT
+AR(HAR.2 400C
+
+
+
+
+I Id I Operatio111	I Name	I Rows I Bytes I Cost (%CP:U)I Time	I Illl&t
+
+IIN-OUTI
+
+
+
+0 I SELECT STATEMENT l I VIEW
+2 I UNION-ALL
+
+
+I 3260 I 1263KI 1597  (3)100:00:01 I
+3260 I 1263KI 1597  (3)100:00:01 I	I
+I	I	I	I	I	I	I
+
+* 3 I	HASH JOIN	I 3260 I  557KI 1597  (3)100::00:01 I
+* 41	TABLE ACCESS FULL I SANPHAM	I  579 I 37635 I	7  (0)I 00::00:0l I
+* 5 I	HASH JOIN	I 7069 I  759KI 1589  (3)100::00:0l I	I
+* 6 I	HASH JOIN	I 2617 I  227KI  574  (4)100:00:01 I
+* 7 I	TABLE ACCESS FULL I KHACHHANG	I 1000 I 37000 I	5  (O)I 00:00:01 I
+* 8 I	HASH JOIN	I 2618 I  132KI  569  (4)100:00:01 I	I	I
+* 9 I	TABLE ACCESS FULLI NHANVIEN_P:UBLIC I 333 I 4329 I	5  (0)I 00:00:01 I
+* 10 I	TABLE ACCESS FULLI HOADON	I 2626 I	lO0KI  564  (4)100:00:01 I
+
+* 11 I	TABLE ACCESS FULL I CTHD
+12 I	REMOTE
+13 I	REMOTE
+l
+
+899KI	18MI 1009  (2)100:00::0l I
+I	I	I CN2_G"' I R->S I I CN3_G"' I R->S I
+
+
+Hình 4-4. Th?i gian truy v?n khi chua t?i uu
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+43
+
+IS211.P21 - Co s? d? li?u phân tán
+4.3.1.5. Th?i gian truy v?n khi dã t?i uu
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+* 5 I1-lASl-l JOINII7069 I759KI1589(3)100:00:01 II
+* 6 I1-lASl-l JOINIIZ617 I227KI574(4)100:00:01 III 	
+
+
+
+
+
+
+
+lZ IREMOTEIIIIII CNZ_G"' I R->S I13 IREMOTEI CN3_G"' I R->S I
+
+Hình 4-5. Th?i gian truy v?n sau khi t?i uu
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+44
+
+IS211.P21 - Co s? d? li?u phân tán
+4.3.2. Cây truy v?n rút g?n trên các m?nh
+
+
+Hình 4-6. Cây truy v?n rút g?n trên các m?nh
+4.4. Vi?t l?i câu truy v?n rút g?n trên các m?nh
+
+
+
+
+45
+
+IS211.P21 - Co s? d? li?u phân tán
+K?t qu? EXPLAIN câu truy v?n sau khi rút g?n trên các m?nh:
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Hình 4-7. K?t qu? Explain câu truy v?n.
+Nh?n xét:
+
+* Chi phí th?c thi t?ng th? (Cost) gi?m t? 1597 xu?ng còn 1591, ph?n ánh rõ hi?u qu? trong vi?c lo?i b? truy c?p phân tán không c?n thi?t và rút g?n s? lu?ng phép JOIN.
+* T?ng lu?ng d? li?u truy xu?t (Bytes) gi?m m?nh t? 1263K xu?ng 494K, cho th?y lu?ng d? li?u trung gian dã du?c l?c b? s?m và h?p lý hon.
+* Ngoài ra, các phép REMOTE truy c?p t? xa t?i CN2 và CN3 dã du?c lo?i b? hoàn toàn, giúp tang t?c d? x? lý và ?n d?nh c?a h? th?ng.
+
+5. CH? M?C TRONG ORACLE
+Indexing là co ch? t? ch?c d? li?u giúp tang t?c d? truy xu?t thông tin t? b?ng trong co s? d? li?u. M?t ch? m?c (index) ch?a các khóa tìm ki?m và con tr? d?n b?n ghi d? li?u th?c t?. Ch? m?c giúp h? qu?n tr? co s? d? li?u (DBMS) tránh vi?c quét toàn b? b?ng khi tìm ki?m.
+Các lo?i ch? m?c:
+
+
+46
+
+IS211.P21 - Co s? d? li?u phân tán
+* Ch? m?c B-tree (B-tree Index)
+
+* Ch? m?c B-tree chu?n
+* Reverse Key Index
+* Descending Index
+* Key-Compressed Index
+* Index-Organized Table (IOT)
+* Clustered Index
+
+* Ch? m?c Bitmap (Bitmap Index)
+
+* Bitmap Join Index
+
+* Ch? m?c d?a trên hàm (Function-Based Index)
+
+* Ch? m?c mi?n (Domain Index)
+
+* Oracle Text Index
+* Spatial Index
+* XML Index
+
+* Ch? m?c t?ng h?p (Composite Index)
+
+* Ch? m?c duy nh?t (Unique Index)
+
+* Ch? m?c toàn c?c và c?c b? (Global & Local Index)
+
+* Ch? m?c Hash Cluster
+
+* Các ch? m?c d?c bi?t:
+
+* Invisible Index
+* Virtual Column Index
+
+5.1. Lý thuy?t v? các ch? m?c
+
+5.1.1. Ch? m?c B-tree (B-tree Index)
+* Ý nghia: Là lo?i ch? m?c m?c d?nh trong Oracle, t? ch?c d? li?u d?ng cây cân b?ng (B-tree) d? t?i uu truy v?n..
+* Công d?ng:
+
+
+
+47
+
+IS211.P21 - Co s? d? li?u phân tán
+* Tìm ki?m nhanh trên c?t có giá tr? phân bi?t cao (high cardinality) nhu ID, mã s?.
+* H? tr? truy v?n chính xác (=) và ph?m vi (BETWEEN, >, <)
+
+* Ð?c di?m:
+
+* Phù h?p cho h? th?ng OLTP (x? lý giao d?ch tr?c tuy?n) do t?c d? d?c/ghi nhanh.
+* D? li?u du?c luu theo th? t? tang d?n c?a khóa, h? tr? s?p x?p k?t qu? truy v?n.
+* T? d?ng t?o khi d?nh nghia PRIMARY KEY ho?c UNIQUE.
+
+* Uu di?m:
+
+* Truy v?n nhanh v?i di?u ki?n WHERE, gi?m th?i gian quét toàn b? b?ng.
+* H? tr? truy v?n theo ph?m vi (BETWEEN, <, >).
+* C?u trúc cân b?ng giúp th?i gian truy xu?t ?n d?nh dù d? li?u l?n.
+
+* Nhu?c di?m:
+
+* Không hi?u qu? v?i c?t có ít giá tr? phân bi?t (low cardinality).
+* Tang chi phí luu tr? và làm ch?m thao tác INSERT/UPDATE/DELETE do ph?i c?p nh?t cây
+* C?u trúc:
+
+* Root node: Node g?c, ch?a con tr? d?n các branch node .
+* Branch nodes: L?p trung gian, chia d? li?u thành các kho?ng giá tr? (ví d?: 0-10, 11-20) .
+* Leaf nodes: Lá ch?a giá tr? khóa và ROWID tr? d?n d? li?u th?c t? trong b?ng .
+* Chi?u cao (height) c?a cây quy?t d?nh s? l?n I/O khi truy v?n
+
+* Cách s? d?ng:
+
+
+
+
+
+
+48
+
+IS211.P21 - Co s? d? li?u phân tán
+5.1.2. Ch? m?c Bitmap (Bitmap Index)
+* Ý nghia: Ch? m?c luu tr? thông tin d?ng bitmap, m?i giá tr? c?t tuong ?ng v?i m?t chu?i bit.
+* Công d?ng: T?i uu cho truy v?n phân tích trên c?t có ít giá tr? phân bi?t (low cardinality).
+* Ð?c di?m:
+
+* Thu?ng dùng trong h? th?ng OLAP ho?c Data Warehouse.
+* Không	phù	h?p	v?i	b?ng	có	nhi?u	thao	tác	ghi (INSERT/UPDATE/DELETE).
+* Uu di?m:
+
+* H? tr? truy v?n t?ng h?p, phân tích d? li?u l?n r?t hi?u qu?
+* K?t h?p nhi?u di?u ki?n OR/AND nhanh chóng.
+
+* Nhu?c di?m:
+
+* Không phù h?p cho OLTP ho?c b?ng thu?ng xuyên thay d?i d? li?u.
+
+* C?u trúc: M?i giá tr? c?t có m?t bitmap, m?i bit d?i di?n cho m?t hàng trong b?ng.
+* Cách s? d?ng:
+
+
+
+5.1.3. Index-Organized Table (IOT)
+* Ý nghia: B?ng du?c luu tr? du?i d?ng c?u trúc B-tree c?a khóa chính, k?t h?p c? d? li?u và ch? m?c trong cùng m?t c?u trúc.
+* Công d?ng:
+
+* T?i uu truy v?n qua khóa chính v?i th?i gian truy xu?t g?n nhu t?c thì.
+* Gi?m I/O do không c?n truy c?p riêng index và data segment.
+
+* Ð?c di?m:
+
+
+49
+
+IS211.P21 - Co s? d? li?u phân tán
+* Không có b?ng v?t lý riêng: D? li?u và ch? m?c du?c luu chung trong B- tree.
+* B?t bu?c có khóa chính duy nh?t: Ð?m b?o tính toàn v?n d? li?u.
+* H? tr? Overflow Area: Tách d? li?u không khóa sang segment khác n?u vu?t ngu?ng PCTTHRESHOLD.
+* Uu di?m:
+
+* Ti?t ki?m không gian (không luu trùng ROWID).
+* H? tr? tái t? ch?c tr?c tuy?n (online reorganization).
+* Phù h?p cho OLTP và ?ng d?ng c?n truy xu?t nhanh qua khóa chính.
+
+* Nhu?c di?m:
+
+* Không h? tr? phân vùng (partitioning).
+* Truy v?n qua secondary index ch?m hon do không có ROWID v?t lý.
+* H?n ch? s? lu?ng c?t không khóa do kích thu?c block.
+
+* C?u trúc: Cây B-tree ch?a c? d? li?u dòng.
+
+* Cách s? d?ng:
+
+
+
+5.1.4. Ch? m?c d?o ngu?c khoá (Reverse Key Index)
+* Ý nghia: Reverse Key Index v?n là ch? m?c B-tree, nhung các byte c?a khóa du?c d?o ngu?c tru?c khi luu vào index.
+* Công d?ng:
+
+* Gi?m block contention (tranh ch?p block) khi nhi?u session cùng ghi vào các khóa tang d?n (sequence-based) trong môi tru?ng RAC ho?c OLTP.
+* Phân tán d? li?u d?u trên các block, tránh hi?n tu?ng "hot block" ? leaf block cu?i cùng c?a index.
+* Ð?c di?m:
+50
+
+IS211.P21 - Co s? d? li?u phân tán
+* Không	h?	tr?	Index	Range	Scan cho	các	truy	v?n	ph?m	vi (BETWEEN, >, <, LIKE 'A%').
+* Không t?i uu cho s?p x?p (ORDER BY), vì d? li?u trong index không du?c luu theo th? t? t? nhiên.
+* Không th? s? d?ng cho index-only scans n?u truy v?n yêu c?u s?p x?p.
+
+* Uu di?m:
+
+* Gi?m buffer busy waits và read by other session trong RAC
+* Hi?u qu? cho b?ng có khóa chính tang d?n (sequence-generated PK).
+
+* Nhu?c di?m:
+
+* Tang redo log size do c?u trúc index ph?c t?p hon
+* Không th? rebuild thành index thu?ng mà không xóa và t?o l?i.
+
+* C?u trúc: Không thay d?i giá tr? c?t g?c, ch? ?nh hu?ng d?n cách luu tr? trong index.
+* Cách s? d?ng:
+
+
+
+5.1.5. Ch? m?c d?a trên hàm (Function-Based Index)
+* Ý nghia: Ch? m?c luu tr? giá tr? dã du?c tính toán t? m?t hàm ho?c bi?u th?c trên c?t.
+* Công d?ng: T?i uu truy v?n s? d?ng hàm ho?c bi?u th?c trong di?u ki?n WHERE (ví d?: UPPER(name)).
+* Ð?c di?m:
+
+* H? tr? các hàm, bi?u th?c ph?c t?p nhu UPPER(), TO_CHAR(), SUBSTR()...
+* Có th? áp d?ng cho nhi?u lo?i d? li?u khác nhau.
+
+* Uu di?m:
+
+* Tang t?c d? truy v?n có s? d?ng hàm.
+
+51
+
+IS211.P21 - Co s? d? li?u phân tán
+* Nhu?c di?m:
+
+* Làm tang kích thu?c ch? m?c n?u s? d?ng nhi?u bi?u th?c ph?c t?p.
+
+* C?u trúc: Luu giá tr? k?t qu? c?a hàm/bi?u th?c cùng v?i ROWID.
+
+* Cách s? d?ng:
+
+
+
+5.1.6. Partitioned Index (Local & Global)
+* Ý nghia: Ch? m?c du?c chia thành các ph?n (partition) d?c l?p, tuong ?ng v?i phân vùng c?a b?ng.
+* Công d?ng: Tang hi?u nang qu?n lý d? li?u l?n, truy v?n nhanh trên phân vùng.
+
+5.1.6.1. Local Partitioned Index
+* Ð?c di?m:
+
+* M?i partition c?a index ch? liên k?t v?i m?t partition c?a b?ng.
+* T? d?ng d?ng b? khi thêm/xóa phân vùng b?ng
+* H? tr? partition pruning d? t?i uu truy v?n.
+
+* Uu di?m:
+
+* D? b?o trì, có th? rebuild riêng t?ng phân vùng.
+* Ð?m b?o tính d?c l?p phân vùng (partition independence).
+
+* Nhu?c di?m:
+
+* Ch? h? tr? phân vùng d?a trên khóa phân vùng c?a b?ng.
+
+* Cách s? d?ng:
+
+
+
+
+
+
+52
+
+IS211.P21 - Co s? d? li?u phân tán
+5.1.6.2. Global Partitioned Index
+* Ð?c di?m:
+
+* Index partition có th? tham chi?u d?n nhi?u table partition.
+* Phân vùng d?c l?p v?i b?ng, thu?ng dùng range/hash partitioning.
+
+* Uu di?m:
+
+* Linh ho?t trong thi?t k? phân vùng.
+* Phù h?p cho truy v?n không ph? thu?c phân vùng b?ng.
+
+* Nhu?c di?m:
+
+* Khó b?o trì (ph?i rebuild khi thay d?i phân vùng b?ng).
+
+* Cách s? d?ng:
+
+
+
+5.1.7. Invisible Index
+* Ý nghia: Index t?n t?i nhung Oracle s? không s? d?ng trong truy v?n thông thu?ng.
+* Công d?ng: Dùng d? ki?m th?, dánh giá hi?u su?t index mà không xóa di.
+
+* Ð?c di?m:
+
+* Có th? chuy?n qua l?i gi?a visible/invisible mà không c?n xoá ch? m?c.
+* H?u ích khi th? nghi?m hi?u qu? ch? m?c tru?c khi quy?t d?nh xoá.
+
+* Uu di?m:
+
+* Không ?nh hu?ng k? ho?ch th?c thi truy v?n m?c d?nh.
+53
+
+IS211.P21 - Co s? d? li?u phân tán
+* D? khôi ph?c s? d?ng n?u c?n.
+
+* Nhu?c di?m:
+
+* Không t? d?ng du?c ch?n b?i Optimizer.
+
+* C?u trúc: Gi?ng B-tree/bitmap, nhung du?c g?n c? INVISIBLE.
+
+* Cách s? d?ng:
+
+
+
+5.1.8. Ch? m?c t?ng h?p (Composite/Concatenated Index)
+* Ý nghia: Ch? m?c trên nhi?u c?t, giúp t?i uu truy v?n k?t h?p nhi?u di?u ki?n.
+
+* Công d?ng: Tìm ki?m nhanh khi truy v?n l?c ho?c s?p x?p trên nhi?u c?t.
+
+* Ð?c di?m:
+
+* Th? t? các c?t trong ch? m?c ?nh hu?ng d?n hi?u qu? truy v?n.
+* Thích h?p cho các truy v?n WHERE s? d?ng nhi?u c?t d?u c?a ch? m?c
+
+* Uu di?m:
+
+* T?i uu cho các truy v?n k?t h?p nhi?u di?u ki?n.
+
+* Nhu?c di?m:
+
+* Không hi?u qu? n?u truy v?n ch? s? d?ng các c?t không n?m ? d?u ch? m?c.
+* C?u trúc: Luu tr? giá tr? k?t h?p c?a các c?t ch? m?c cùng v?i ROWID.
+
+* Cách s? d?ng:
+
+
+
+5.1.9. Auto Indexing (Automatic Indexes)
+* Ý nghia: T? Oracle 19c, h? qu?n tr? có th? t? d?ng t?o, qu?n lý và xóa ch? m?c d?a trên th?ng kê truy v?n th?c t?.
+54
+
+IS211.P21 - Co s? d? li?u phân tán
+* Công d?ng: T?i uu t? d?ng hi?u su?t truy v?n mà không c?n DBA can thi?p th? công.
+* Ð?c di?m:
+
+* Theo dõi workload th?c t?.
+* Ch? m?c t?o ra ban d?u là invisible, sau dó thành visible n?u th?c s? hi?u qu?.
+* Uu di?m:
+
+* T? d?ng hóa tuning.
+* Có th? rollback n?u không c?n.
+
+* Nhu?c di?m:
+
+* Ch? có trên Oracle 19c tr? di và ph?i b?t tính nang AUTO_INDEX.
+
+* Cách s? d?ng:
+
+
+
+5.1.10. Sharded Index
+* Ý nghia: Ch? m?c dùng trong môi tru?ng co s? d? li?u phân m?nh (sharding), t?i uu truy v?n trên b?ng du?c chia nh? trên nhi?u nút v?t lý.
+* Công d?ng: T?i uu hóa truy c?p c?c b?, gi?m d? tr? truy v?n trong ki?n trúc phân tán.
+* Ð?c di?m:
+
+* Phù h?p v?i ki?n trúc phân tán (Oracle Sharding).
+* Có th? dùng chung v?i composite sharding key.
+
+* Uu di?m:
+
+* T?i uu hóa truy c?p c?c b?.
+
+* Nhu?c di?m:
+
+* Ch? dùng du?c trong ki?n trúc sharded.
+
+55
+
+IS211.P21 - Co s? d? li?u phân tán
+5.1.11. Ch? m?c mi?n ?ng d?ng (Domain/Application Index)
+* Ý nghia: Ch? m?c tùy ch?nh cho các ki?u d? li?u d?c bi?t ho?c nghi?p v? riêng.
+
+* Công d?ng: T?i uu cho d? li?u d?c thù nhu text, spartial, XML, JSON.
+
+* Ð?c di?m:
+
+* Do ngu?i dùng ho?c ?ng d?ng d?nh nghia và qu?n lý.
+* Ch? m?c mi?n có th? luu tr? trong b?ng Oracle ho?c ngoài h? th?ng.
+
+* Uu di?m:
+
+* T?i uu hóa cho các truy v?n d?c thù ngoài kh? nang c?a ch? m?c chu?n.
+
+* Nhu?c di?m:
+
+* C?n l?p trình và qu?n tr? ph?c t?p hon.
+
+* C?u trúc: Ph? thu?c vào d?nh nghia nghi?p v? ho?c lo?i d? li?u d?c bi?t.
+
+* Cách s? d?ng:
+
+
+
+5.1.12. Hash Clustered Index
+* Ý nghia: D? li?u du?c luu tr? và truy xu?t thông qua hàm bam (hash function), không c?n index riêng.
+* Công d?ng:
+
+* T?i uu truy v?n d?ng th?c (=) trên khóa cluster.
+* Gi?m tranh ch?p I/O khi ghi d?ng th?i
+
+* Ð?c di?m:
+
+* Không c?n index riêng: D? li?u du?c d?nh v? tr?c ti?p qua hash value.
+* Tham s? quan tr?ng:
+
+o HASHKEYS: S? lu?ng giá tr? hash t?i da.
+o SIZE: Kích thu?c trung bình cho m?i hash key.
+
+* Uu di?m:
+
+56
+
+IS211.P21 - Co s? d? li?u phân tán
+* Truy xu?t nhanh v?i I/O t?i thi?u (1 l?n d?c).
+* Phân ph?i d? li?u d?ng d?u, tránh "hot blocks".
+
+* Nhu?c di?m:
+
+* Không hi?u qu? cho truy v?n ph?m vi (BETWEEN, >, <).
+* Yêu c?u thi?t l?p tham s? chính xác d? tránh hash collision.
+
+* Cách s? d?ng:
+
+
+
+5.2. Tri?n khai các lo?i ch? m?c trong truy v?n phân tán
+Li?t kê danh sách khách hàng dã mua các s?n ph?m thu?c thuong hi?u Yonex trong nam 2024, hi?n th? các thông tin MAKH, HOTEN, NGAYTAO, TENSANPHAM.
+
+
+57
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+
+5.2.1. S? d?ng ch? m?c d? t?i uu câu truy v?n EXPLAIN câu truy v?n khi chua s? d?ng ch? m?c:
+
+
+58
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+
+
+
+
+
+?	T?o ch? m?c:
+
+Hình 5-1. K?t qu? sau khi explain câu truy v?n.
+
+
+
+
+59
+
+IS211.P21 - Co s? d? li?u phân tán
+
+
+
+K?t qu? EXPLAIN câu truy v?n sau khi s? d?ng ch? m?c:
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+Hình 5-2. K?t qu? EXPLAIN câu truy v?n sau khi s? d?ng ch? m?c.
+Nh?n xét: Sau khi s? d?ng các ch? m?c phù h?p (bao g?m function-based index, composite index, và covering index), truy v?n th?c thi trên môi tru?ng phân tán dã cho th?y hi?u qu? rõ r?t. C? th?:
+* Chi phí th?c thi (Cost) gi?m t? 1586 xu?ng 1106 (?ng v?i m?c gi?m 30.2%) cho th?y Oracle dã ch?n du?c k? ho?ch th?c thi hi?u qu? hon nh? vào ch? m?c.
+* Oracle dã s? d?ng:
+
+* INDEX FAST FULL SCAN IDX_SP_THUONGHIEU_COVER trên
+b?ng SANPHAM d? l?c theo THUONGHIEU d?ng th?i truy xu?t luôn MASP và TENSANPHAM mà không c?n truy c?p b?ng g?c.
+* INDEX	RANGE	SCAN	IDX_HD_YEAR_DELETE	trên	b?ng
+HOADON d? l?c nhanh theo ISDELETE và nam NGAYTAO, ch? tr? v? 1198 dòng thay vì quét toàn b? b?ng.
+* TABLE ACCESS BY INDEX ROWID BATCHED trên b?ng HOADON
+d? truy xu?t các c?t còn l?i sau khi dã l?c qua ch? m?c, gi?m dáng k? I/O.
+
+60
+
+IS211.P21 - Co s? d? li?u phân tán
+* B?ng CTHD v?n b? quét toàn b? (FULL TABLE SCAN) do không có di?u ki?n l?c d?c thù trong truy v?n. Tuy nhiên, v?n có th? ch?p nh?n vì Oracle u?c lu?ng vi?c quét toàn b?ng hi?u qu? hon s? d?ng ch? m?c trong b?i c?nh truy v?n nhi?u dòng.
+* Duy trì tính phân tán: các REMOTE operation cho CN2 và CN3 v?n du?c gi? nguyên, d?m b?o tính dúng d?n và d?ng nh?t c?a truy v?n phân tán.
+* S? dòng k?t qu? cu?i cùng v?n gi? nguyên (4144 dòng), d?m b?o tính chính xác.
+
+* M?c dù th?i gian u?c tính v?n là 00:00:01, nhung v?i chi phí th?p hon thì truy v?n s? th?c thi nhanh hon dáng k? trong th?c t?, d?c bi?t khi d? li?u tang lên.
+K?t lu?n: Vi?c thi?t k? và tri?n khai ch? m?c phù h?p dã giúp t?i uu hóa dáng k? hi?u nang truy v?n phân tán, ch?ng minh t?m quan tr?ng c?a indexing strategy trong môi tru?ng Oracle distributed database.
+
+6. PHÂN CÔNG CÔNG VI?C
+B?ng 12. Phân công công vi?c
+
+
+Tên thành viên
+N?i dung công vi?cM?c d? hoàn thànhM?c d? dóng góp
+
+
+Nguy?n Th? H?i Hà* Thi?t k? và phân m?nh CSDL, t?o d? li?u.
+* T?i uu hoá câu truy v?n.
+* Th?c hi?n và vi?t báo cáo Indexing in Oracle.
+* Máy chi nhánh 1
+
+
+100%
+
+
+25%
+
+Nguy?n Th? Thanh Hi?u* Vi?t 10 câu query.
+* Vi?t 4 m?c cô l?p.
+* Vi?t báo cáo.
+* Ch?nh s?a video BTL1
+
+100%
+
+25%Nguy?n H?ng Nh?t Long* Vi?t function và procedure.
+* Máy chi nhánh 2
+100%
+25%Ph?m Ð?c M?nh* T?o d? li?u.
+* Vi?t ràng bu?c toàn v?n.
+100%
+25%
+61
+
+IS211.P21 - Co s? d? li?u phân tán
+
+* H?	tr?	ch?nh	s?a	các querry và các m?c cô l?p.
+* Máy chi nhánh 3
+7. TÀI LI?U THAM KH?O
+[1] NHOM05_ K2020_CLC, "Bài T?p L?n 1 - Thi?t K? Co S? D? Li?u Phân Tán", 2022. [Online].
+[2] NHOM15_ K2020_CLC, "Bài T?p L?n 1 - Thi?t K? Co S? D? Li?u Phân Tán", 2022. [Online].
+[3] Oracle Help Center, "Indexes and Index-Organized Tables". [Online]. Available: https://docs.oracle.com/en/database/oracle/oracle-database/21/cncpt/indexes-and- index-organized-tables.html
+[4] Oracle Help Center, "Indexes and Index-Organized Tables". [Online]. Available: https://docs.oracle.com/en/database/oracle/oracle-database/19/adfns/indexes.html
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+62

@@ -6,7 +6,7 @@ Use with caution! This DAG deletes data permanently.
 Trigger with config:
 {
     "clear_videos": true,        # Clear videos table and MinIO videos
-    "clear_samples": true,       # Clear training samples v2 and MinIO samples
+    "clear_samples": true,       # Clear samples table and MinIO samples
     "clear_frames": true,        # Clear MinIO frames directory
     "clear_predictions": true,   # Clear predictions table
     "clear_models": true,        # Clear model registry and MinIO models
@@ -39,7 +39,7 @@ default_args = {
 
 
 def clear_videos(**context):
-    """Clear videos table and MinIO raw videos."""
+    """Clear distributed video tables and MinIO raw videos."""
     conf = context.get('dag_run').conf or {}
     
     if not (conf.get('clear_videos') or conf.get('clear_all')):
@@ -55,7 +55,14 @@ def clear_videos(**context):
     
     try:
         # Get all videos first
-        videos = db.execute("SELECT video_id, storage_path FROM videos", fetch=True)
+        videos = db.execute(
+            """
+            SELECT vm.video_id, vc.storage_path
+            FROM videos_meta vm
+            LEFT JOIN videos_content vc ON vm.video_id = vc.video_id
+            """,
+            fetch=True,
+        ) or []
         logger.info(f"Found {len(videos)} videos in database")
         
         # Delete from MinIO
@@ -77,8 +84,8 @@ def clear_videos(**context):
         except Exception as e:
             logger.warning(f"Failed to clear raw/: {e}")
         
-        # Delete from database (cascade will handle related tables)
-        db.execute("DELETE FROM videos")
+        # Delete from database (cascade from videos_meta clears videos_content and child tables)
+        db.execute("DELETE FROM videos_meta")
         deleted_db = len(videos)
         
         logger.info(f"Deleted {deleted_db} videos from DB, {deleted_minio} files from MinIO")
@@ -91,7 +98,7 @@ def clear_videos(**context):
 
 
 def clear_samples(**context):
-    """Clear training samples v2 and MinIO samples directory."""
+    """Clear sample records and MinIO samples directory."""
     conf = context.get('dag_run').conf or {}
     
     if not (conf.get('clear_samples') or conf.get('clear_all')):
@@ -107,7 +114,7 @@ def clear_samples(**context):
     
     try:
         # Count samples
-        count = db.execute("SELECT COUNT(*) as cnt FROM training_samples_v2", fetch=True)
+        count = db.execute("SELECT COUNT(*) as cnt FROM samples", fetch=True)
         sample_count = count[0]['cnt'] if count else 0
         logger.info(f"Found {sample_count} samples in database")
         
@@ -122,8 +129,7 @@ def clear_samples(**context):
             logger.warning(f"Failed to clear samples/: {e}")
         
         # Delete from database
-        db.execute("DELETE FROM training_samples_v2")
-        db.execute("DELETE FROM training_samples")
+        db.execute("DELETE FROM samples")
         deleted_db = sample_count
         
         logger.info(f"Deleted {deleted_db} samples from DB, {deleted_minio} files from MinIO")
@@ -283,8 +289,8 @@ def print_summary(**context):
     
     # Get current counts
     try:
-        video_count = db.execute("SELECT COUNT(*) as cnt FROM videos", fetch=True)[0]['cnt']
-        sample_count = db.execute("SELECT COUNT(*) as cnt FROM training_samples_v2", fetch=True)[0]['cnt']
+        video_count = db.execute("SELECT COUNT(*) as cnt FROM videos_meta", fetch=True)[0]['cnt']
+        sample_count = db.execute("SELECT COUNT(*) as cnt FROM samples", fetch=True)[0]['cnt']
         pred_count = db.execute("SELECT COUNT(*) as cnt FROM predictions", fetch=True)[0]['cnt']
         model_count = db.execute("SELECT COUNT(*) as cnt FROM model_registry", fetch=True)[0]['cnt']
         

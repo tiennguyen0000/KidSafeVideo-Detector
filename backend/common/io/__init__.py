@@ -18,6 +18,7 @@ try:
         send_training_task, send_status_update,
         KafkaProducer, KafkaConsumer,
         TOPIC_PREPROCESSING, TOPIC_INFERENCE, TOPIC_TRAINING, TOPIC_STATUS,
+        inference_topic, training_topic,
     )
     kafka_producer = get_kafka_producer
     kafka_consumer = get_kafka_consumer
@@ -26,4 +27,3 @@ except ImportError as e:
     logging.getLogger(__name__).warning(f"Kafka client not available: {e}")
     kafka_producer = None
     kafka_consumer = None
-

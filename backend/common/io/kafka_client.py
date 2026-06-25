@@ -23,6 +23,7 @@ import json
 import logging
 from typing import Dict, Any, Optional, List, Generator
 from datetime import datetime
+from common.modes import mode_topic, normalize_mode
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,14 @@ TOPIC_PREPROCESSING = 'video-preprocessing'
 TOPIC_INFERENCE = 'video-inference'
 TOPIC_TRAINING = 'video-training'
 TOPIC_STATUS = 'video-status'
+
+
+def inference_topic(mode: str) -> str:
+    return mode_topic(TOPIC_INFERENCE, mode)
+
+
+def training_topic(mode: str) -> str:
+    return mode_topic(TOPIC_TRAINING, mode)
 
 
 def get_kafka_config() -> Dict[str, Any]:
@@ -99,8 +108,8 @@ class KafkaProducer:
             logger.error(f"Failed to send preprocessing task: {e}")
             return False
     
-    def send_inference_task(self, video_id: str, mode: str = 'ultra_light', 
-                           sample_id: str = None) -> bool:
+    def send_inference_task(self, video_id: str, mode: str,
+                           sample_id: str, metadata: Dict = None) -> bool:
         """
         Send video to inference queue.
         
@@ -113,15 +122,19 @@ class KafkaProducer:
             True if successful
         """
         try:
+            mode = normalize_mode(mode)
+            if not sample_id:
+                raise ValueError("sample_id is required for inference Kafka tasks")
             message = {
                 'video_id': video_id,
                 'mode': mode,
                 'sample_id': sample_id,
+                'metadata': metadata or {},
                 'timestamp': datetime.utcnow().isoformat(),
             }
             
             future = self.producer.send(
-                TOPIC_INFERENCE,
+                inference_topic(mode),
                 key=video_id,
                 value=message
             )
@@ -133,8 +146,8 @@ class KafkaProducer:
             logger.error(f"Failed to send inference task: {e}")
             return False
     
-    def send_training_task(self, task_type: str, mode: str = 'ultra_light',
-                          epochs: int = 30, config: Dict = None) -> bool:
+    def send_training_task(self, job_id: str, task_type: str, mode: str,
+                           epochs: int = 30, config: Dict = None) -> bool:
         """
         Send training task to queue.
         
@@ -148,17 +161,26 @@ class KafkaProducer:
             True if successful
         """
         try:
+            mode = normalize_mode(mode)
+            if not job_id:
+                raise ValueError("job_id is required for training Kafka tasks")
+            training_config = dict(config or {})
+            backend = training_config.get('distributed_backend', 'spark')
+            if backend != 'spark':
+                raise ValueError("Spark is the only supported training backend")
+            training_config['distributed_backend'] = 'spark'
             message = {
+                'job_id': job_id,
                 'task_type': task_type,
                 'mode': mode,
                 'epochs': epochs,
-                'config': config or {},
+                'config': training_config,
                 'timestamp': datetime.utcnow().isoformat(),
             }
             
             future = self.producer.send(
-                TOPIC_TRAINING,
-                key=f"{mode}_{task_type}",
+                training_topic(mode),
+                key=job_id,
                 value=message
             )
             future.get(timeout=10)
@@ -239,8 +261,7 @@ class KafkaConsumer:
                     value_deserializer=lambda m: json.loads(m.decode('utf-8')),
                     key_deserializer=lambda k: k.decode('utf-8') if k else None,
                     auto_offset_reset=offset_reset,
-                    enable_auto_commit=True,
-                    auto_commit_interval_ms=5000,
+                    enable_auto_commit=False,
                     max_poll_records=10,
                     session_timeout_ms=30000,
                     consumer_timeout_ms=1000,  # Timeout if no messages available
@@ -284,7 +305,7 @@ class KafkaConsumer:
                         return
     
     def consume_inference_tasks(self, timeout_ms: int = 1000,
-                               max_messages: int = None) -> Generator[Dict, None, None]:
+                               max_messages: int = 10, mode: str = 'ultra_light') -> Generator[Dict, None, None]:
         """
         Consume inference tasks.
         
@@ -295,26 +316,31 @@ class KafkaConsumer:
         Yields:
             Message dicts with video_id, mode, sample_id, timestamp
         """
-        consumer = self._get_consumer(TOPIC_INFERENCE)
-        count = 0
-        
-        while True:
-            messages = consumer.poll(timeout_ms=timeout_ms)
-            
-            if not messages:
-                if max_messages is not None and count >= max_messages:
+        yield from self.consume_batch(inference_topic(mode), timeout_ms, max_messages)
+
+    def consume_training_tasks(self, timeout_ms: int = 1000,
+                               max_messages: int = 1, mode: str = 'ultra_light') -> Generator[Dict, None, None]:
+        """Consume a finite batch of training tasks for exactly one mode."""
+        yield from self.consume_batch(training_topic(mode), timeout_ms, max_messages)
+
+    def consume_batch(self, topic: str, timeout_ms: int, max_messages: int) -> Generator[Dict, None, None]:
+        """Poll once and return at most max_messages without blocking a DAG indefinitely."""
+        consumer = self._get_consumer(topic)
+        messages = consumer.poll(timeout_ms=timeout_ms, max_records=max_messages)
+        values = []
+        for records in messages.values():
+            for record in records:
+                values.append(record.value)
+                if len(values) >= max_messages:
                     break
-                continue
-            
-            for topic_partition, records in messages.items():
-                for record in records:
-                    yield record.value
-                    count += 1
-                    
-                    if max_messages is not None and count >= max_messages:
-                        return
+            if len(values) >= max_messages:
+                break
+        if values:
+            # Citus job rows are the durable source of truth after transport.
+            consumer.commit()
+        yield from values
     
-    def get_pending_preprocessing_count(self) -> int:
+    def get_pending_count(self) -> int:
         """Get approximate count of pending preprocessing tasks."""
         try:
             from kafka import KafkaAdminClient
@@ -367,7 +393,7 @@ def get_kafka_consumer(group_id: str = 'video-classifier',
     
     Args:
         group_id: Consumer group ID
-        auto_offset_reset: 'latest' to read from beginning, 'latest' for new messages only
+        auto_offset_reset: 'earliest' to read from beginning, 'latest' for new messages only
     
     Returns:
         KafkaConsumer instance
@@ -383,16 +409,16 @@ def send_preprocessing_task(video_id: str, metadata: Dict = None) -> bool:
     return get_kafka_producer().send_preprocessing_task(video_id, metadata)
 
 
-def send_inference_task(video_id: str, mode: str = 'ultra_light', 
-                       sample_id: str = None) -> bool:
+def send_inference_task(video_id: str, mode: str, sample_id: str,
+                        metadata: Dict = None) -> bool:
     """Send video to inference queue."""
-    return get_kafka_producer().send_inference_task(video_id, mode, sample_id)
+    return get_kafka_producer().send_inference_task(video_id, mode, sample_id, metadata)
 
 
-def send_training_task(task_type: str, mode: str = 'ultra_light',
-                      epochs: int = 30, config: Dict = None) -> bool:
+def send_training_task(job_id: str, task_type: str, mode: str,
+                       epochs: int = 30, config: Dict = None) -> bool:
     """Send training task."""
-    return get_kafka_producer().send_training_task(task_type, mode, epochs, config)
+    return get_kafka_producer().send_training_task(job_id, task_type, mode, epochs, config)
 
 
 def send_status_update(video_id: str, status: str, details: Dict = None) -> bool:

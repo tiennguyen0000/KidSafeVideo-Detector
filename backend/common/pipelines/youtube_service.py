@@ -132,7 +132,7 @@ class YouTubeService:
             'title': snippet.get('title', 'Untitled'),
             'description': snippet.get('description', ''),
             'thumbnail': snippet.get('thumbnails', {}).get('high', {}).get('url', ''),
-            'channel_title': snippet.get('channelName', 'Unknown'),
+            'channel_title': snippet.get('channelTitle', 'Unknown'),
             'published_at': snippet.get('publishedAt', ''),
             'likes': int(statistics.get('likeCount', 0)),
             'comments': int(statistics.get('commentCount', 0)),

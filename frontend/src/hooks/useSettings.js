@@ -3,15 +3,19 @@ import { checkHealth, getStatistics } from '../api';
 
 /**
  * Custom hook for settings and system status
- * Handles pipeline preference, health check, and statistics
+ * Handles inference mode preference, health check, and statistics
  */
 export function useSettings() {
     // User preferences (persisted to localStorage)
-    const [defaultPipeline, setDefaultPipelineState] = useState(() => {
+    const [defaultInferenceMode, setDefaultInferenceModeState] = useState(() => {
         if (typeof window !== 'undefined') {
-            return localStorage.getItem('defaultPipeline') || 'local';
+            const savedMode = localStorage.getItem('defaultInferenceMode');
+            if (savedMode === 'ultra_light' || savedMode === 'balanced') {
+                return savedMode;
+            }
+            return 'ultra_light';
         }
-        return 'local';
+        return 'ultra_light';
     });
 
     // System status
@@ -21,18 +25,18 @@ export function useSettings() {
     const [error, setError] = useState(null);
 
     /**
-     * Persist default pipeline to localStorage
+     * Persist default inference mode to localStorage
      */
     useEffect(() => {
-        localStorage.setItem('defaultPipeline', defaultPipeline);
-    }, [defaultPipeline]);
+        localStorage.setItem('defaultInferenceMode', defaultInferenceMode);
+    }, [defaultInferenceMode]);
 
     /**
-     * Set default pipeline for inference
+     * Set default inference mode
      */
-    const setDefaultPipeline = useCallback((pipeline) => {
-        if (pipeline === 'local' || pipeline === 'colab') {
-            setDefaultPipelineState(pipeline);
+    const setDefaultInferenceMode = useCallback((mode) => {
+        if (mode === 'ultra_light' || mode === 'balanced') {
+            setDefaultInferenceModeState(mode);
         }
     }, []);
 
@@ -76,8 +80,8 @@ export function useSettings() {
 
     return {
         // Preferences
-        defaultPipeline,
-        setDefaultPipeline,
+        defaultInferenceMode,
+        setDefaultInferenceMode,
 
         // System status
         health,

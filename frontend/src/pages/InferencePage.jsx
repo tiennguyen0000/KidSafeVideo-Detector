@@ -62,6 +62,7 @@ function filterVideosByType(videos, selectedType) {
 
 function InferencePage() {
     const [videoType, setVideoType] = useState('regular'); // 'regular' or 'short'
+    const [mode, setMode] = useState(() => localStorage.getItem('defaultInferenceMode') || 'ultra_light');
     const [selectedVideo, setSelectedVideo] = useState(null);
     const [forceShowVideo, setForceShowVideo] = useState({}); // { videoId: true }
 
@@ -111,6 +112,24 @@ function InferencePage() {
 
             {/* Controls */}
             <div className="inference-controls">
+                <div className="mode-control">
+                    <span>Encoder</span>
+                    <div className="toggle-group">
+                        <button
+                            className={`toggle-option ${mode === 'ultra_light' ? 'active' : ''}`}
+                            onClick={() => setMode('ultra_light')}
+                        >
+                            Ultra-Light
+                        </button>
+                        <button
+                            className={`toggle-option ${mode === 'balanced' ? 'active' : ''}`}
+                            onClick={() => setMode('balanced')}
+                        >
+                            Balanced
+                        </button>
+                    </div>
+                </div>
+
                 {/* Video Type Toggle */}
                 <div className="toggle-group video-type-toggle">
                     <button
@@ -129,7 +148,7 @@ function InferencePage() {
 
                 {/* Search Bar */}
                 <SearchBar
-                    onSearch={(keyword) => search(keyword, videoType)}
+                    onSearch={(keyword) => search(keyword, videoType, mode)}
                     loading={loading}
                     placeholder={videoType === 'short' ? 'Tìm kiếm shorts...' : 'Tìm kiếm video...'}
                 />

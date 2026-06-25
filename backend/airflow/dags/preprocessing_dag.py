@@ -6,8 +6,9 @@ Flow:
         → [pre_augmentation_sample, create_inference_plan] (parallel planning)
         → [extract_frames, extract_transcript] (shared extraction)
         → [create_training_samples, create_inference_samples] (parallel creation)
-        → [decide_training_trigger → trigger_training, trigger_inference] (parallel triggers)
+        → trigger_inference_pipeline
         → finalize_preprocessing
+        → maybe_trigger_training_pipeline
 
 Training videos (with label):
     - Augmented based on class balance
@@ -17,12 +18,12 @@ Training videos (with label):
 Inference videos (no label):
     - No augmentation (1 sample per video)
     - Saved to database with split='inference'
-    - Status updated to 'pending_inference' (inference DAG will pick it up)
+    - Durable inference job stored in Citus and published to mode-specific Kafka
     - Triggers inference DAG
 
 Database-driven:
     - Uses PostgreSQL status_preprocess field to track progress
-    - No Kafka dependency (Kafka only used for video search → ingestion)
+    - Kafka carries mode-aware inference/training work after shared preprocessing
 
 Triggered by: data_ingestion_dag
 """
@@ -34,20 +35,32 @@ import random
 import hashlib
 import logging
 import tempfile
+import uuid
 from datetime import datetime, timedelta
 from collections import defaultdict, Counter
 from typing import Dict, List, Tuple
 
 from airflow import DAG
-from airflow.operators.python import PythonOperator, BranchPythonOperator
-from airflow.operators.empty import EmptyOperator
+from airflow.operators.python import PythonOperator
 
 sys.path.insert(0, '/opt/airflow')
 
 from common.io import db, storage, queue, config
 from common.data.transcript_cleaner import clean_transcript
+from common.modes import normalize_mode
+from common.video_status import (
+    STATUS_PENDING,
+    STATUS_PENDING_TO_INFERENCE,
+    STATUS_PROCESSING,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def dag_mode(context) -> str:
+    """Read and validate mode metadata at the DAG boundary."""
+    return normalize_mode((context.get('dag_run').conf or {}).get('mode'))
+
 
 # ============================================================================
 # SPARK CONFIGURATION
@@ -222,13 +235,9 @@ def compute_augmentation_factors(class_counts: Dict[str, int]) -> Dict[str, int]
 def scan_new_videos(**context):
     """
     Scan for videos to preprocess.
-    
-    Priority:
-    1. Consume from Kafka preprocessing queue (if available)
-    2. Fallback to polling pending videos in Postgres
-    
-    Note: LIMIT 100 is used to prevent memory/timeout issues.
-    If more videos are pending, finalize_preprocessing will auto-trigger another run.
+
+    Each ingest should lead to a single preprocessing DAG run, so this task
+    now loads the full pending queue instead of chunking it into follow-up runs.
     """
     logger.info("=" * 80)
     logger.info("SCANNING FOR NEW VIDEOS")
@@ -239,59 +248,71 @@ def scan_new_videos(**context):
     # =========================================================================
     # First, count total pending videos
     # =========================================================================
-    total_pending_query = "SELECT COUNT(*) as count FROM videos WHERE status_preprocess = 'pending_preprocessing'"
     try:
-        result = db.execute(total_pending_query, fetch=True)
-        total_pending = result[0]['count'] if result else 0
+        total_pending = db.count_videos_by_status(STATUS_PENDING)
         logger.info(f"Total pending videos in database: {total_pending}")
     except:
         total_pending = "unknown"
     
     # =========================================================================
-    # Polling Postgres for pending_preprocessing videos (created/updated in last 2 hours)
+    # Polling Postgres for the full pending queue
     # Note: Kafka is only used for video search → ingestion trigger
-    # The source of truth is the 'pending_preprocessing' status in Postgres
+    # The source of truth for preprocess work is the STATUS_PENDING queue in
+    # Postgres. Videos that already have inference samples are upgraded to
+    # STATUS_PENDING_TO_INFERENCE above so they are not preprocessed again.
     # =========================================================================
-    logger.info("Polling Postgres for recently pending videos...")
-    
-    # Get videos that are pending_preprocessing AND were either:
-    # 1. Created in the last 2 hours (new videos), OR
-    # 2. Updated to 'pending_preprocessing' status recently
-    recent_pending_query = """
-        SELECT * FROM videos 
-        WHERE status_preprocess = 'pending_preprocessing' 
-        AND (
-            created_at >= NOW() - INTERVAL '2 hours'
-            OR updated_at >= NOW() - INTERVAL '2 hours'
-        )
-        ORDER BY created_at DESC
-        LIMIT 100
-    """
-    
+    logger.info("Polling Postgres for all pending videos...")
+
     try:
-        videos = db.execute(recent_pending_query, fetch=True) or []
-        logger.info(f"Found {len(videos)} videos with status='pending_preprocessing' in last 2 hours")
-        
-        # If no recent videos, check if there are old pending_preprocessing videos (edge case)
-        if len(videos) == 0:
-            old_pending = db.get_videos_by_status('pending_preprocessing', limit=100)
-            if old_pending:
-                logger.warning(f"No recent pending_preprocessing videos, but found {len(old_pending)} old pending_preprocessing videos")
-                logger.info("Processing old pending_preprocessing videos as fallback...")
-                videos = old_pending
+        videos = db.get_videos_by_status(STATUS_PENDING, limit=None)
+        logger.info(f"Found {len(videos)} videos with status='{STATUS_PENDING}'")
     except Exception as e:
-        logger.warning(f"Recent query failed: {e}, falling back to all pending_preprocessing")
-        videos = db.get_videos_by_status('pending_preprocessing', limit=100)
-        logger.info(f"Found {len(videos)} videos with status='pending_preprocessing' in Postgres")
-    
-    # Log batch info
-    if isinstance(total_pending, int) and total_pending > len(videos):
-        logger.info(f"📦 Processing batch: {len(videos)}/{total_pending} videos (remaining will be processed in next run)")
-    
+        logger.warning(f"Pending queue query failed: {e}, retrying with recent pending fallback")
+        videos = db.get_recent_videos_by_status(STATUS_PENDING, hours=2, limit=None)
+        logger.info(f"Found {len(videos)} videos with status='{STATUS_PENDING}' in Postgres")
+
+    ready_for_inference = []
+    if videos:
+        pending_video_ids = [v['video_id'] for v in videos if not v.get('label')]
+        if pending_video_ids:
+            placeholders = ", ".join(["%s"] * len(pending_video_ids))
+            sample_rows = db.execute(
+                f"""
+                SELECT DISTINCT video_id
+                FROM samples
+                WHERE split = 'inference'
+                  AND video_id IN ({placeholders})
+                """,
+                tuple(pending_video_ids),
+                fetch=True,
+            ) or []
+            ready_video_ids = {row['video_id'] for row in sample_rows}
+            if ready_video_ids:
+                for video in videos:
+                    if video['video_id'] in ready_video_ids:
+                        db.update_video_status(video['video_id'], STATUS_PENDING_TO_INFERENCE)
+                        ready_for_inference.append(dict(video))
+                videos = [v for v in videos if v['video_id'] not in ready_video_ids]
+                logger.info(
+                    "Moved %s legacy pending videos with existing inference samples "
+                    "to %s instead of preprocessing again",
+                    len(ready_video_ids),
+                    STATUS_PENDING_TO_INFERENCE,
+                )
+
+    if isinstance(total_pending, int):
+        logger.info(
+            f"Processing {len(videos)}/{total_pending} pending videos in this single DAG run"
+        )
+
     if len(videos) == 0:
-        logger.info("No pending videos found. Skipping preprocessing.")
+        logger.info("No preprocessable pending videos found. Skipping preprocessing.")
         context['task_instance'].xcom_push(key='video_ids', value=[])
         context['task_instance'].xcom_push(key='videos', value=[])
+        context['task_instance'].xcom_push(
+            key='ready_for_inference_video_ids',
+            value=[v['video_id'] for v in ready_for_inference],
+        )
         return 0
     
     # Lock videos (update status to processing)
@@ -300,7 +321,7 @@ def scan_new_videos(**context):
     logger.info(f"Locking {len(video_ids)} videos...")
     for video_id in video_ids:
         try:
-            db.update_video_status(video_id, 'processing')
+            db.update_video_status(video_id, STATUS_PROCESSING)
         except Exception as e:
             logger.warning(f"Failed to lock video {video_id}: {e}")
     
@@ -318,6 +339,10 @@ def scan_new_videos(**context):
     context['task_instance'].xcom_push(key='videos', value=videos_data)
     context['task_instance'].xcom_push(key='train_video_ids', value=[v['video_id'] for v in train_videos])
     context['task_instance'].xcom_push(key='inference_video_ids', value=[v['video_id'] for v in inference_videos])
+    context['task_instance'].xcom_push(
+        key='ready_for_inference_video_ids',
+        value=[v['video_id'] for v in ready_for_inference],
+    )
     context['task_instance'].xcom_push(key='total_videos', value=len(video_ids))
     
     if train_videos != [] and train_videos is not None:
@@ -356,7 +381,7 @@ def pre_augmentation_sample(**context):
         context['task_instance'].xcom_push(key='test_video_ids', value=[])
         return 0
     
-    mode = config.get('system.mode', 'ultra_light')
+    mode = dag_mode(context)
     
     # Split ratio: 80% train, 10% val, 10% test
     TRAIN_RATIO = 0.8
@@ -413,7 +438,7 @@ def pre_augmentation_sample(**context):
     # =========================================================================
     # STEP 2: Count samples for TRAIN split only (existing + new)
     # =========================================================================
-    existing_samples = db.get_training_samples_v2(split='train')
+    existing_samples = db.get_samples(split='train')
     existing_counts = Counter(s['label'] for s in existing_samples)
     
     # Count new TRAIN videos only
@@ -575,7 +600,7 @@ def extract_frames(**context):
     # Sequential processing (Spark disabled for preprocessing)
     # Note: Spark is only used in training and inference for better reliability
     # =========================================================================
-    mode = config.get('system.mode', 'ultra_light')
+    mode = dag_mode(context)
     frame_width = config.get('data.frame_width', 224)
     frame_height = config.get('data.frame_height', 224)
     
@@ -699,7 +724,7 @@ def extract_transcript(**context):
         logger.info("No samples")
         return 0
     
-    mode = config.get('system.mode', 'ultra_light')
+    mode = dag_mode(context)
     whisper_model_name = config.get('preprocessing.whisper_model', 'small')
     whisper_device = config.get('preprocessing.whisper_device', 'cpu')
     
@@ -727,6 +752,7 @@ def extract_transcript(**context):
     # Run STT based on video type
     if videos_need_stt:
         # Initialize Groq API keys rotation
+        import hashlib
         import time
         groq_api_keys = os.getenv('GROQ_API_KEYS', '').split(',')
         groq_api_keys = [k.strip() for k in groq_api_keys if k.strip()]
@@ -742,6 +768,17 @@ def extract_transcript(**context):
             for video_id in videos_need_stt:
                 video_transcripts[video_id] = "Nội dung rỗng"
         else:
+            deduped_keys = []
+            seen_fingerprints = set()
+            for api_key in groq_api_keys:
+                fingerprint = hashlib.sha256(api_key.encode()).hexdigest()[:12]
+                if fingerprint in seen_fingerprints:
+                    logger.warning(f"Skipping duplicate Groq API key fp={fingerprint}")
+                    continue
+                seen_fingerprints.add(fingerprint)
+                deduped_keys.append(api_key)
+
+            groq_api_keys = deduped_keys
             logger.info(f"Groq API initialized with {len(groq_api_keys)} keys")
             current_key_index = 0
             
@@ -799,16 +836,24 @@ def extract_transcript(**context):
                             file_size_mb = os_module.path.getsize(temp_path) / (1024 * 1024)
                             logger.info(f"    Compressed audio size: {file_size_mb:.1f}MB")
                     
-                    # Try multiple API keys with rotation
+                    # Try multiple API keys with explicit round-robin rotation.
+                    # We disable the SDK's built-in retries so a 429 immediately
+                    # bubbles up and lets us switch to the next key instead of
+                    # sleeping on the same key for ~40s.
                     max_key_attempts = len(groq_api_keys)
                     key_attempt = 0
-                    
-                    while key_attempt < max_key_attempts and transcript is None:
+
+                    while key_attempt < max_key_attempts and transcript is None and groq_api_keys:
+                        current_key_index %= len(groq_api_keys)
                         api_key = groq_api_keys[current_key_index]
-                        logger.info(f"    Using Groq API key #{current_key_index + 1}/{len(groq_api_keys)}")
+                        key_fingerprint = hashlib.sha256(api_key.encode()).hexdigest()[:12]
+                        logger.info(
+                            f"    Using Groq API key #{current_key_index + 1}/{len(groq_api_keys)} "
+                            f"(fp={key_fingerprint})"
+                        )
                         
                         try:
-                            groq_client = Groq(api_key=api_key)
+                            groq_client = Groq(api_key=api_key, max_retries=0)
                             
                             with open(temp_path, 'rb') as audio_file:
                                 transcription = groq_client.audio.transcriptions.create(
@@ -818,27 +863,66 @@ def extract_transcript(**context):
                                     response_format="text"
                                 )
                             
-                            transcript = clean_transcript(transcription) if transcription else ""
-                            
-                            # Success - wait before next request
+                            raw_transcript = str(transcription).strip() if transcription else ""
+                            raw_transcript = " ".join(raw_transcript.split())
+                            cleaned_transcript = clean_transcript(raw_transcript)
+
+                            if cleaned_transcript:
+                                transcript = cleaned_transcript
+                            elif raw_transcript:
+                                transcript = raw_transcript
+                                logger.warning(
+                                    "    Transcript was too short after cleaning; "
+                                    "keeping raw transcript instead"
+                                )
+                            else:
+                                transcript = "Nội dung rỗng"
+                                logger.warning("    Groq returned an empty transcript")
+
+                            # Successful response - wait before next request
                             time.sleep(2)
+                            current_key_index = (current_key_index + 1) % len(groq_api_keys)
                             break
                             
                         except Exception as api_error:
                             error_str = str(api_error).lower()
+                            is_auth_error = (
+                                "401" in str(api_error)
+                                or "unauthorized" in error_str
+                                or "invalid api key" in error_str
+                                or "authentication" in error_str
+                            )
+                            is_rate_limited = (
+                                "429" in str(api_error)
+                                or "rate" in error_str
+                                or "quota" in error_str
+                            )
                             
-                            if "429" in str(api_error) or "rate" in error_str or "quota" in error_str:
-                                # Rate limit - try next key
-                                logger.warning(f"    API key #{current_key_index + 1} rate limited, trying next key...")
+                            if is_auth_error:
+                                logger.error(
+                                    f"    API key fp={key_fingerprint} unauthorized/invalid, removing from rotation"
+                                )
+                                groq_api_keys.pop(current_key_index)
+                                max_key_attempts = min(max_key_attempts, len(groq_api_keys))
+                                key_attempt += 1
+                                if not groq_api_keys:
+                                    logger.error("    No Groq API keys remain after removing invalid keys")
+                                    break
+                                continue
+                            if is_rate_limited:
+                                # Rate limit - try next key immediately
+                                logger.warning(
+                                    f"    API key fp={key_fingerprint} rate limited, trying next key..."
+                                )
                                 current_key_index = (current_key_index + 1) % len(groq_api_keys)
                                 key_attempt += 1
-                                time.sleep(1)
+                                time.sleep(0.2)
                             else:
                                 # Other error - log and try next key
-                                logger.error(f"    API error with key #{current_key_index + 1}: {api_error}")
+                                logger.error(f"    API error with key fp={key_fingerprint}: {api_error}")
                                 current_key_index = (current_key_index + 1) % len(groq_api_keys)
                                 key_attempt += 1
-                                time.sleep(1)
+                                time.sleep(0.2)
                     
                     # If all keys failed, set empty transcript
                     if transcript is None:
@@ -948,7 +1032,7 @@ def create_training_samples(**context):
         context['task_instance'].xcom_push(key='test_count', value=0)
         return 0
     
-    mode = config.get('system.mode', 'ultra_light')
+    mode = dag_mode(context)
     
     # Only process train/val/test samples (no inference here)
     train_samples = [s for s in sample_plan if s.get('split') == 'train']
@@ -970,7 +1054,7 @@ def create_training_samples(**context):
         frame_info = frame_results.get(sample_id, [])
         chunk_info = chunk_results.get(sample_id, {})
         
-        db.upsert_samples(
+        db.upsert_sample(
             sample_id=sample_id,
             video_id=video_id,
             label=label,
@@ -978,7 +1062,7 @@ def create_training_samples(**context):
             selected_frames=json.dumps(frame_info),
             selected_chunks=json.dumps(chunk_info)
         )
-        db.update_sample_split_v2(sample_id, split)
+        db.update_sample_split(sample_id, video_id, split)
         
         if split == 'train':
             train_count += 1
@@ -1000,9 +1084,8 @@ def create_training_samples(**context):
 def create_inference_samples(**context):
     """
     Create inference samples and mark videos as ready for inference.
-    
-    Saves samples to database and updates video status to 'pending_inference'.
-    Inference DAG will scan PostgreSQL for videos with this status.
+
+    Saves shared samples, stores a durable mode job, and publishes it to Kafka.
     """
     logger.info("=" * 80)
     logger.info("CREATING INFERENCE SAMPLES")
@@ -1019,6 +1102,10 @@ def create_inference_samples(**context):
         context['task_instance'].xcom_push(key='inference_count', value=0)
         return 0
     
+    from common.io.kafka_client import send_inference_task
+
+    conf = context.get('dag_run').conf or {}
+    mode = normalize_mode(conf.get('mode'))
     inference_count = 0
     skipped_count = 0
     
@@ -1036,7 +1123,7 @@ def create_inference_samples(**context):
         
         if has_frames and has_chunks:
             # Save to database (like training samples, with split='inference')
-            db.upsert_samples(
+            db.upsert_sample(
                 sample_id=sample_id,
                 video_id=video_id,
                 label=None, 
@@ -1044,10 +1131,13 @@ def create_inference_samples(**context):
                 selected_frames=json.dumps(frame_info),
                 selected_chunks=json.dumps(chunk_info)
             )
-            db.update_sample_split_v2(sample_id, 'inference')
+            db.update_sample_split(sample_id, video_id, 'inference')
             
-            # Update video status to 'pending_inference' (replaces Kafka queue)
-            db.update_video_status(video_id, 'pending_inference')
+            db.update_video_status(video_id, STATUS_PENDING_TO_INFERENCE)
+            db.upsert_inference_job(video_id, mode, sample_id, status='pending')
+            if not send_inference_task(video_id, mode, sample_id, {'source': 'preprocessing'}):
+                db.upsert_inference_job(video_id, mode, sample_id, status='error', error='Kafka enqueue failed')
+                raise RuntimeError(f"Could not enqueue {mode} inference for {video_id}")
             inference_count += 1
             logger.info(f"  ✅ Ready for inference: video={video_id[:50]}..., sample={sample_id}")
         else:
@@ -1065,33 +1155,61 @@ def create_inference_samples(**context):
     return inference_count
 
 
-def decide_training_trigger(**context):
-    """Decide whether to trigger training after create_training_samples."""
-    train_count = context['task_instance'].xcom_pull(task_ids='create_training_samples', key='train_count') or 0
-    
-    mode = config.get('system.mode', 'ultra_light')
-    total_train = len(db.get_training_samples_v2(split='train'))
-    
-    logger.info(f"Training decision: train_count={train_count}, total_train={total_train}")
-    
-    if total_train >= 20:
-        return 'trigger_training_pipeline'
-    else:
-        return 'finalize_preprocessing'
+def maybe_trigger_training_pipeline(**context):
+    """
+    Trigger training only after preprocessing is fully finalized.
 
-
-def trigger_training_pipeline(**context):
-    """Trigger training DAG."""
+    This prevents training from starting while preprocessing is still
+    auto-continuing through additional pending batches.
+    """
     from airflow.api.common.trigger_dag import trigger_dag as trigger_dag_run
-    
-    mode = config.get('system.mode', 'ultra_light')
+
+    conf = context.get('dag_run').conf or {}
+    auto_train = conf.get('trigger_training', True)
+    if not auto_train:
+        logger.info("Auto training disabled by DAG conf. Skipping training trigger.")
+        return 0
+
+    train_video_ids = context['task_instance'].xcom_pull(task_ids='scan_new_videos', key='train_video_ids') or []
+    if not train_video_ids:
+        logger.info("No training videos in this preprocessing run. Skipping training trigger.")
+        return 0
+
+    remaining_pending = db.count_videos_by_status(STATUS_PENDING)
+    if remaining_pending > 0:
+        logger.info(
+            f"Still {remaining_pending} videos pending preprocessing. "
+            "Training will wait until preprocessing is fully complete."
+        )
+        return 0
+
+    mode = dag_mode(context)
+    total_train = len(db.get_samples(split='train'))
+    logger.info(f"Training decision after finalize: total_train={total_train}, remaining_pending={remaining_pending}")
+
+    if total_train < 20:
+        logger.info("Not enough train samples yet. Skipping training trigger.")
+        return 0
+
     run_id = f"triggered_by_preprocessing_{datetime.now().isoformat()}"
-    
+
     try:
+        job_id = f"auto_train_{mode}_{uuid.uuid4().hex}"
+        training_conf = {
+            "mode": mode,
+            "fusion_type": "gated",
+            "job_id": job_id,
+            "distributed_backend": "spark",
+        }
+        db.create_training_job(job_id, mode, "gated", training_conf)
+        from common.io.kafka_client import send_training_task
+        if not send_training_task(job_id, "gated", mode, config.get('training.num_epochs', 10), training_conf):
+            db.update_training_job(job_id, "error", error="Kafka enqueue failed")
+            raise RuntimeError(f"Could not enqueue {mode} training")
         trigger_dag_run(
             dag_id='training_advanced_fusion',
             run_id=run_id,
-            conf={"mode": mode, "use_pregenerated_samples": True}
+            conf={"mode": mode, "job_id": job_id}
         )
         logger.info("✅ Triggered training DAG")
         return 1
@@ -1104,23 +1222,27 @@ def trigger_inference_pipeline(**context):
     """Trigger inference DAG after create_inference_samples."""
     from airflow.api.common.trigger_dag import trigger_dag as trigger_dag_run
     
-    
     inference_count = context['task_instance'].xcom_pull(task_ids='create_inference_samples', key='inference_count') or 0
-    
-    if inference_count == 0:
+    ready_video_ids = context['task_instance'].xcom_pull(
+        task_ids='scan_new_videos',
+        key='ready_for_inference_video_ids',
+    ) or []
+    total_ready = inference_count + len(ready_video_ids)
+
+    if total_ready == 0:
         logger.info("No inference tasks, skipping trigger")
         return 0
     
-    mode = config.get('system.mode', 'ultra_light')
+    mode = dag_mode(context)
     run_id = f"triggered_by_preprocessing_{datetime.now().isoformat()}"
     
     try:
         trigger_dag_run(
             dag_id='inference_advanced_fusion',
             run_id=run_id,
-            conf={"mode": mode, "batch_size": inference_count}
+            conf={"mode": mode, "batch_size": total_ready}
         )
-        logger.info(f"✅ Triggered inference DAG for {inference_count} videos")
+        logger.info(f"✅ Triggered inference DAG for {total_ready} videos")
         return 1
     except Exception as e:
         logger.error(f"Failed: {e}")
@@ -1130,11 +1252,9 @@ def trigger_inference_pipeline(**context):
 def finalize_preprocessing(**context):
     """
     Finalize: update video statuses.
-    
+
     Only updates training videos to 'preprocessed'.
-    Inference videos should keep status='pending_inference' (set by create_inference_samples).
-    
-    Also checks if there are more pending videos and triggers another run if needed.
+    Inference videos should keep status='pending_to_inference' (set by create_inference_samples).
     """
     video_ids = context['task_instance'].xcom_pull(task_ids='scan_new_videos', key='video_ids') or []
     inference_video_ids = context['task_instance'].xcom_pull(task_ids='scan_new_videos', key='inference_video_ids') or []
@@ -1146,7 +1266,8 @@ def finalize_preprocessing(**context):
     logger.info("FINALIZING")
     logger.info("=" * 80)
     
-    # Only finalize training videos (inference videos should keep 'pending_inference' status)
+    # Only finalize training videos. Inference videos must stay in the
+    # pending_to_inference queue for the inference DAG.
     inference_video_ids_set = set(inference_video_ids)
     training_video_ids = [vid for vid in video_ids if vid not in inference_video_ids_set]
     
@@ -1159,40 +1280,14 @@ def finalize_preprocessing(**context):
             logger.error(f"Failed {video_id}: {e}")
     
     logger.info(f"Finalized {completed}/{len(training_video_ids)} training videos")
-    logger.info(f"Skipped {len(inference_video_ids)} inference videos (keep status='pending_inference')")
-    
-    # =========================================================================
-    # CHECK FOR MORE PENDING VIDEOS AND TRIGGER ANOTHER RUN
-    # =========================================================================
-    remaining_query = """
-        SELECT COUNT(*) as count FROM videos 
-        WHERE status_preprocess = 'pending_preprocessing'
-    """
+    logger.info(f"Skipped {len(inference_video_ids)} inference videos (keep status='pending_to_inference')")
+
     try:
-        result = db.execute(remaining_query, fetch=True)
-        remaining_count = result[0]['count'] if result else 0
-        
-        if remaining_count > 0:
-            logger.info(f"⚠️  Still {remaining_count} videos pending. Triggering another preprocessing run...")
-            
-            from airflow.api.common.trigger_dag import trigger_dag as trigger_dag_run
-            run_id = f"auto_continue_{datetime.now().isoformat()}"
-            
-            try:
-                trigger_dag_run(
-                    dag_id='video_preprocessing_pipeline',
-                    run_id=run_id,
-                    conf={"auto_triggered": True, "remaining": remaining_count}
-                )
-                logger.info(f"✅ Triggered next preprocessing run for {remaining_count} remaining videos")
-            except Exception as e:
-                logger.warning(f"Could not auto-trigger next run: {e}")
-                logger.info("You may need to manually trigger the preprocessing DAG again")
-        else:
-            logger.info("✅ All videos processed! No pending videos remaining.")
+        remaining_count = db.count_videos_by_status(STATUS_PENDING)
+        logger.info(f"Pending videos remaining after finalize: {remaining_count}")
     except Exception as e:
         logger.warning(f"Could not check remaining videos: {e}")
-    
+
     logger.info("=" * 80)
     
     return completed
@@ -1204,7 +1299,7 @@ def finalize_preprocessing(**context):
 with DAG(
     'video_preprocessing_pipeline',
     default_args=default_args,
-    description='Preprocessing with parallel training and inference paths',
+    description='Preprocessing that finishes all pending batches before triggering training',
     schedule_interval=None,
     catchup=False,
     max_active_runs=1,
@@ -1248,19 +1343,6 @@ with DAG(
     # ========================================================================
     # SAMPLE CREATION TASKS
     # ========================================================================
-    # Decide which sample creation path to run (train or inference)
-    def choose_sample_creation(**context):
-        is_training = context['task_instance'].xcom_pull(task_ids='scan_new_videos', key='is_training_pipeline')
-        if is_training:
-            return 'create_training_samples'
-        else:
-            return 'create_inference_samples'
-
-    task_choose_sample_creation = BranchPythonOperator(
-        task_id='choose_sample_creation',
-        python_callable=choose_sample_creation,
-    )
-
     task_create_train = PythonOperator(
         task_id='create_training_samples',
         python_callable=create_training_samples,
@@ -1276,19 +1358,14 @@ with DAG(
     # ========================================================================
     # TRIGGER TASKS
     # ========================================================================
-    task_decide_train = BranchPythonOperator(
-        task_id='decide_training_trigger',
-        python_callable=decide_training_trigger,
-    )
-    
-    task_trigger_train = PythonOperator(
-        task_id='trigger_training_pipeline',
-        python_callable=trigger_training_pipeline,
-    )
-    
     task_trigger_infer = PythonOperator(
         task_id='trigger_inference_pipeline',
         python_callable=trigger_inference_pipeline,
+    )
+
+    task_maybe_trigger_train = PythonOperator(
+        task_id='maybe_trigger_training_pipeline',
+        python_callable=maybe_trigger_training_pipeline,
     )
     
     # ========================================================================
@@ -1307,8 +1384,9 @@ with DAG(
     #   scan → [augment, inference_plan] (parallel planning)
     #        → [extract_frames, extract_transcript] (shared extraction)
     #        → [create_training, create_inference] (parallel creation)
-    #        → [decide→trigger_train, trigger_infer] (parallel triggers)
+    #        → trigger_infer
     #        → finalize
+    #        → maybe_trigger_train
     
     # Scan → parallel planning
     task_scan >> [task_augment, task_inference_plan]
@@ -1317,14 +1395,15 @@ with DAG(
     [task_augment, task_inference_plan] >> task_extract_frames
     [task_augment, task_inference_plan] >> task_extract_transcript
     
-    # Extraction → branch to only one sample creation path
-    [task_extract_frames, task_extract_transcript] >> task_choose_sample_creation
-    task_choose_sample_creation >> [task_create_train, task_create_infer]
-    
-    # Training path: create → decide → trigger
-    task_create_train >> task_decide_train
-    task_decide_train >> task_trigger_train >> task_finalize
-    task_decide_train >> task_finalize
-    
-    # Inference path: create → trigger
+    # Extraction → create both sample types (tasks no-op if their input set is empty)
+    [task_extract_frames, task_extract_transcript] >> task_create_train
+    [task_extract_frames, task_extract_transcript] >> task_create_infer
+
+    # Inference path: create → trigger → finalize
     task_create_infer >> task_trigger_infer >> task_finalize
+
+    # Training samples must also finish before finalize can run
+    task_create_train >> task_finalize
+
+    # Only after finalize do we consider triggering training
+    task_finalize >> task_maybe_trigger_train

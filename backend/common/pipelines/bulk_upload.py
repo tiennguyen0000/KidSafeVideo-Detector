@@ -61,13 +61,13 @@ def upload_videos_from_folder(videos_dir: str = '/app/data/raw/videos'):
                     # Update DB if record exists
                     try:
                         # Try to find by filename
-                        query = "SELECT video_id FROM videos WHERE filename = %s"
+                        query = "SELECT video_id FROM videos_meta WHERE filename = %s"
                         result = db.execute(query, (filename,), fetch=True)
                         
                         if result:
-                            db_video_id = result[0][0]
+                            db_video_id = result[0]['video_id']
                             update_query = """
-                                UPDATE videos 
+                                UPDATE videos_content
                                 SET storage_path = %s 
                                 WHERE video_id = %s AND storage_path IS NULL
                             """

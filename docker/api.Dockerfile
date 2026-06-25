@@ -25,7 +25,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copy and install Python dependencies
 COPY docker/requirements/api-requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --upgrade pip && \
+# RUN pip install --no-cache-dir --upgrade pip && \
+#     pip install --no-cache-dir -r /tmp/requirements.txt && \
+#     rm /tmp/requirements.txt
+RUN pip install --no-cache-dir --upgrade \
+    pip==23.2.1 \
+    setuptools==68.2.2 \
+    wheel && \
     pip install --no-cache-dir -r /tmp/requirements.txt && \
     rm /tmp/requirements.txt
 

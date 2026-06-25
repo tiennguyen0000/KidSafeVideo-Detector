@@ -113,6 +113,7 @@
 /* === Pipeline Info === */
 .pipeline-toggle {
     margin-bottom: var(--space-4);
+    flex-wrap: wrap;
 }
 
 .pipeline-info {
@@ -130,6 +131,16 @@
 .pipeline-accent {
     border-color: var(--accent-glow);
     background: linear-gradient(135deg, rgba(167, 139, 250, 0.08) 0%, transparent 100%);
+}
+
+.pipeline-baseline {
+    border-color: rgba(251, 191, 36, 0.3);
+    background: linear-gradient(135deg, rgba(251, 191, 36, 0.06) 0%, transparent 100%);
+}
+
+.pipeline-research {
+    border-color: rgba(14, 165, 233, 0.32);
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.07) 0%, transparent 100%);
 }
 
 .pipeline-info h3 {
@@ -151,6 +162,54 @@
 
 .pipeline-fusion {
     font-size: 0.8125rem;
+    color: var(--text-secondary);
+}
+
+.training-options {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    padding: var(--space-4);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+}
+
+.encoder-mode-selector {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-4);
+    border: 1px solid var(--border-interactive);
+    border-radius: var(--radius-lg);
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.08), transparent);
+}
+
+.encoder-mode-selector p {
+    margin-top: var(--space-1);
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+}
+
+@media (max-width: 600px) {
+    .encoder-mode-selector {
+        align-items: stretch;
+        flex-direction: column;
+    }
+}
+
+.spark-backend-note {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-3);
+    border-left: 3px solid var(--accent-primary);
+    background: linear-gradient(90deg, rgba(14, 165, 233, 0.1), transparent);
+}
+
+.spark-backend-note span {
+    font-size: 0.8rem;
     color: var(--text-secondary);
 }
 

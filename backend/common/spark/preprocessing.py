@@ -19,6 +19,8 @@ import tempfile
 from typing import List, Dict, Iterator, Optional, Tuple
 from io import BytesIO
 
+from common.modes import normalize_mode
+
 logger = logging.getLogger(__name__)
 
 
@@ -70,8 +72,8 @@ class SparkPreprocessor:
         """
         self.db_config = db_config
         self.storage_config = storage_config
-        self.mode = mode
-        logger.info(f"SparkPreprocessor configured for mode: {mode}")
+        self.mode = normalize_mode(mode)
+        logger.info(f"SparkPreprocessor configured for mode: {self.mode}")
     
     def extract_frames_parallel(
         self,

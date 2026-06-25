@@ -1,13 +1,14 @@
 import { useTheme } from '../hooks/useTheme';
 import { useSettings } from '../hooks/useSettings';
+import { getEncoderModeLabel } from '../utils/modelDisplay';
 import './SettingsPage.css';
 
 function SettingsPage() {
     // Use custom hooks
-    const { theme, setTheme, toggleTheme, isDark } = useTheme();
+    const { setTheme, isDark } = useTheme();
     const {
-        defaultPipeline,
-        setDefaultPipeline,
+        defaultInferenceMode,
+        setDefaultInferenceMode,
         health,
         stats,
         loading,
@@ -64,42 +65,42 @@ function SettingsPage() {
                     <div className="card-body">
                         <div className="setting-item">
                             <div className="setting-info">
-                                <h3>Default Pipeline</h3>
-                                <p>Pipeline mặc định khi chạy inference</p>
+                                <h3>Default Inference Mode</h3>
+                                <p>Chế độ mô hình mặc định khi chạy inference</p>
                             </div>
                             <div className="toggle-group">
                                 <button
-                                    className={`toggle-option ${defaultPipeline === 'local' ? 'active' : ''}`}
-                                    onClick={() => setDefaultPipeline('local')}
+                                    className={`toggle-option ${defaultInferenceMode === 'ultra_light' ? 'active' : ''}`}
+                                    onClick={() => setDefaultInferenceMode('ultra_light')}
                                 >
-                                    Local
+                                    Ultra-Light
                                 </button>
                                 <button
-                                    className={`toggle-option ${defaultPipeline === 'colab' ? 'active' : ''}`}
-                                    onClick={() => setDefaultPipeline('colab')}
+                                    className={`toggle-option ${defaultInferenceMode === 'balanced' ? 'active' : ''}`}
+                                    onClick={() => setDefaultInferenceMode('balanced')}
                                 >
-                                    Colab
+                                    Balanced
                                 </button>
                             </div>
                         </div>
 
                         <div className="pipeline-description">
-                            {defaultPipeline === 'local' ? (
-                                <div className="pipeline-detail local">
-                                    <strong>Local (Ultra-Light Mode)</strong>
+                            {defaultInferenceMode === 'ultra_light' ? (
+                                <div className="pipeline-detail ultra-light">
+                                    <strong>Ultra-Light Mode</strong>
                                     <ul>
                                         <li>EfficientNet-B0 + SentenceBERT Tiny</li>
-                                        <li>GMU Fusion</li>
+                                        <li>Ưu tiên inference nhanh và gọn tài nguyên</li>
                                         <li>Chạy trên CPU, nhanh hơn</li>
                                     </ul>
                                 </div>
                             ) : (
-                                <div className="pipeline-detail colab">
-                                    <strong>Colab (Balanced Mode)</strong>
+                                <div className="pipeline-detail balanced">
+                                    <strong>Balanced Mode</strong>
                                     <ul>
                                         <li>ResNet50 + PhoBERT</li>
-                                        <li>Attention Fusion</li>
-                                        <li>Chính xác hơn, cần GPU</li>
+                                        <li>Ưu tiên chất lượng biểu diễn cao hơn</li>
+                                        <li>Nặng tài nguyên hơn Ultra-Light</li>
                                     </ul>
                                 </div>
                             )}
@@ -129,7 +130,9 @@ function SettingsPage() {
                                     <div className={`status-row ${isBackendConnected ? 'success' : 'error'}`}>
                                         <span>{isBackendConnected ? 'Connected' : 'Disconnected'}</span>
                                         {health?.mode && (
-                                            <span className="status-mode">Mode: {health.mode}</span>
+                                            <span className="status-mode">
+                                                Backend encoder: {getEncoderModeLabel(health.mode)}
+                                            </span>
                                         )}
                                     </div>
                                 </div>

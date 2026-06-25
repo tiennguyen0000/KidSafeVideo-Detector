@@ -1,8 +1,8 @@
 """
-Training DAG with Advanced Fusion - Uses GatedFusion or AttentionFusion.
+Training DAG for the four report-aligned classifier heads.
 
-This is the NEW training approach that replaces the 4-model system with a unified
-fusion model that learns adaptive weights from data.
+This pipeline trains the multimodal gated model and three baselines:
+image_only, text_only, and average fusion.
 """
 
 import os
@@ -15,9 +15,112 @@ from airflow.operators.empty import EmptyOperator
 sys.path.insert(0, '/opt/airflow')
 
 from common.io import config, db
+from common.modes import normalize_mode
+from common.models.advanced_fusion import LABELS
 import logging
 
 logger = logging.getLogger(__name__)
+
+FUSION_TYPE_TO_TASK_ID = {
+    'gated': 'train_gated_fusion',
+    'image_only': 'train_image_only_baseline',
+    'text_only': 'train_text_only_baseline',
+    'average': 'train_average_baseline',
+}
+
+FUSION_TYPE_ALIASES = {
+    'image': 'image_only',
+    'img_only': 'image_only',
+    'image-only': 'image_only',
+    'text': 'text_only',
+    'txt_only': 'text_only',
+    'text-only': 'text_only',
+    'avg': 'average',
+    'mean': 'average',
+}
+
+FUSION_TYPE_TO_MODEL_TYPE = {
+    'gated': 'fusion_gated',
+    'image_only': 'baseline_image_only',
+    'text_only': 'baseline_text_only',
+    'average': 'baseline_average',
+}
+
+
+def normalize_fusion_type(fusion_type: str) -> str:
+    normalized = FUSION_TYPE_ALIASES.get(
+        (fusion_type or 'gated').strip().lower(),
+        (fusion_type or 'gated').strip().lower(),
+    )
+    if normalized not in FUSION_TYPE_TO_TASK_ID:
+        raise ValueError(
+            f"Unsupported fusion_type={fusion_type!r}. "
+            f"Expected one of: {sorted(FUSION_TYPE_TO_TASK_ID)}"
+        )
+    return normalized
+
+
+def parse_bool(value, default: bool = False) -> bool:
+    """Parse Airflow conf/env boolean-like values."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {'1', 'true', 'yes', 'on'}
+
+
+def training_conf(context) -> dict:
+    """Load the durable Kafka-backed request selected by load_training_request."""
+    loaded = context['ti'].xcom_pull(task_ids='load_training_request', key='training_conf')
+    if not loaded:
+        raise ValueError("Training request metadata was not loaded from Kafka")
+    return loaded
+
+
+def load_training_request(**context):
+    """Consume exactly one mode-specific Kafka training request."""
+    from common.io.kafka_client import get_kafka_consumer
+
+    trigger_conf = context.get('dag_run').conf or {}
+    mode = normalize_mode(trigger_conf.get('mode'))
+    expected_job_id = trigger_conf.get('job_id')
+
+    consumer = get_kafka_consumer(group_id=f"training-dag-{mode}", auto_offset_reset='earliest')
+    try:
+        messages = list(consumer.consume_training_tasks(mode=mode, max_messages=1, timeout_ms=10000))
+    finally:
+        consumer.close()
+
+    if messages:
+        message = messages[0]
+    elif expected_job_id:
+        job = db.get_training_job(expected_job_id)
+        if not job or job.get('mode') != mode or job.get('status') not in ('pending', 'processing'):
+            raise ValueError(f"No recoverable training job {expected_job_id} for mode={mode}")
+        logger.warning("Recovering durable training job %s for mode=%s", expected_job_id, mode)
+        message = {'job_id': expected_job_id, 'config': job.get('config') or {}}
+    else:
+        raise ValueError(f"No Kafka training task available for mode={mode}")
+
+    job_id = message.get('job_id')
+    if not job_id:
+        raise ValueError("Kafka training task is missing job_id")
+
+    conf = dict(message.get('config') or {})
+    conf.update({'job_id': job_id, 'mode': mode})
+    db.update_training_job(job_id, 'processing')
+    context['ti'].xcom_push(key='training_conf', value=conf)
+    return conf
+
+
+def mark_training_failed(context):
+    """Persist any DAG task failure on the durable training job."""
+    trigger_conf = context.get('dag_run').conf or {}
+    loaded_conf = context['ti'].xcom_pull(task_ids='load_training_request', key='training_conf') or {}
+    job_id = loaded_conf.get('job_id') or trigger_conf.get('job_id')
+    if job_id:
+        error = str(context.get('exception') or 'Airflow training task failed')
+        db.update_training_job(job_id, 'error', error=error)
 
 # Default DAG arguments
 default_args = {
@@ -28,6 +131,7 @@ default_args = {
     'email_on_retry': False,
     'retries': 1,
     'retry_delay': timedelta(minutes=5),
+    'on_failure_callback': mark_training_failed,
 }
 
 
@@ -36,26 +140,10 @@ def check_training_requirements(**context):
     from collections import Counter
     
     # Get config
-    conf = context.get('dag_run').conf or {}
-    mode = conf.get('mode', os.environ.get('MODEL_MODE', config.system.get('mode', 'ultra_light')))
-    use_pregenerated = conf.get('use_pregenerated_samples', None)
-    
-    # Auto-detect: try v2 first (default), fallback to v1
-    if use_pregenerated is None:
-        # Auto-detect based on data availability
-        v2_samples = db.get_training_samples_v2(split='train')
-        if len(v2_samples) > 0:
-            use_pregenerated = True
-        else:
-            use_pregenerated = False
-    
-    # Use v2 table if pregenerated, else v1
-    if use_pregenerated:
-        train_samples = db.get_training_samples_v2(split='train')
-        val_samples = db.get_training_samples_v2(split='val')
-    else:
-        train_samples = db.get_training_samples(split='train')
-        val_samples = db.get_training_samples(split='val')
+    conf = training_conf(context)
+    mode = normalize_mode(conf.get('mode'))
+    train_samples = db.get_samples(split='train')
+    val_samples = db.get_samples(split='val')
     
     train_count = len(train_samples)
     val_count = len(val_samples)
@@ -65,7 +153,7 @@ def check_training_requirements(**context):
     val_labels = Counter(s['label'] for s in val_samples)
     
     logger.info("=" * 60)
-    logger.info(f"Training Data Statistics (use_pregenerated={use_pregenerated})")
+    logger.info("Training Data Statistics (source=samples)")
     logger.info("=" * 60)
     logger.info(f"Total train samples: {train_count}")
     logger.info(f"Total val samples:   {val_count}")
@@ -83,13 +171,19 @@ def check_training_requirements(**context):
     min_train_per_class = min(train_labels.values()) if train_labels else 0
     min_val_per_class = min(val_labels.values()) if val_labels else 0
     
-    min_required = 5  # At least 5 samples per class
-    
+    min_required = 5
+    missing_train = set(LABELS) - set(train_labels)
+    missing_val = set(LABELS) - set(val_labels)
+    if missing_train or missing_val:
+        raise ValueError(
+            f"Missing classes: train={sorted(missing_train)}, val={sorted(missing_val)}"
+        )
     if min_train_per_class < min_required:
-        raise ValueError(f"Not enough train samples. Minority class has only {min_train_per_class} samples, need {min_required}")
-    
-    if min_val_per_class < 2:
-        raise ValueError(f"Not enough val samples. Minority class has only {min_val_per_class} samples, need 2")
+        raise ValueError(
+            f"Not enough train samples. Minority class has {min_train_per_class}, need {min_required}"
+        )
+    if min_val_per_class < 1:
+        raise ValueError("Validation split must contain at least one sample per class")
     
     logger.info(f"✅ Requirements met:")
     logger.info(f"   Train: Min {min_train_per_class} samples/class")
@@ -109,30 +203,34 @@ def decide_fusion_type(**context):
     Decide which fusion type to use based on config or DAG params.
     
     Returns:
-        'train_gated' or 'train_attention'
+        Airflow task id for the selected fusion/baseline training task.
     """
-    conf = context.get('dag_run').conf or {}
-    fusion_type = conf.get('fusion_type', os.environ.get('FUSION_TYPE', 'gated'))
+    conf = training_conf(context)
+    fusion_type = normalize_fusion_type(conf.get('fusion_type', os.environ.get('FUSION_TYPE', 'gated')))
     
     logger.info(f"Fusion type selected: {fusion_type}")
-    
-    if fusion_type == 'attention':
-        return 'train_attention_fusion'
-    else:
-        return 'train_gated_fusion'
+    return FUSION_TYPE_TO_TASK_ID[fusion_type]
 
 
-def train_gated_fusion(**context):
-    """Train with AttentionFusion (cross-attention between modalities)."""
+def _train_with_head(**context):
+    """Shared training entrypoint for advanced fusion heads and baselines."""
     import torch
-    
-    # Import training function
+
     sys.path.insert(0, '/opt/airflow')
     from common.pipelines.train_with_advanced_fusion import train_with_advanced_fusion
-    
-    # Get config
-    conf = context.get('dag_run').conf or {}
-    mode = conf.get('mode', os.environ.get('MODEL_MODE', config.system.get('mode', 'ultra_light')))
+
+    conf = training_conf(context)
+    task_id = context['task'].task_id
+    requested_fusion_type = conf.get('fusion_type')
+    default_fusion_type = {
+        'train_gated_fusion': 'gated',
+        'train_image_only_baseline': 'image_only',
+        'train_text_only_baseline': 'text_only',
+        'train_average_baseline': 'average',
+    }[task_id]
+    fusion_type = normalize_fusion_type(requested_fusion_type or default_fusion_type)
+
+    mode = normalize_mode(conf.get('mode'))
     epochs = int(conf.get('epochs', os.environ.get('TRAIN_EPOCHS', 30)))
     batch_size = int(conf.get('batch_size', 16))
     learning_rate = float(conf.get('learning_rate', 1e-4))
@@ -141,105 +239,56 @@ def train_gated_fusion(**context):
     d_fused = int(conf.get('d_fused', 256))
     num_heads = int(conf.get('num_heads', 4))
     num_layers = int(conf.get('num_layers', 1))
-    
-    # Auto-detect pregenerated samples
-    use_pregenerated = conf.get('use_pregenerated_samples', None)
-    if use_pregenerated is None:
-        v2_count = len(db.get_training_samples_v2(split='train'))
-        use_pregenerated = v2_count > 0
-        logger.info(f"Auto-detected use_pregenerated_samples={use_pregenerated} (v2 has {v2_count} samples)")
-    
-    logger.info("=" * 60)
-    logger.info("VIDEO CLASSIFIER TRAINING (AttentionFusion)")
-    logger.info("=" * 60)
-    logger.info(f"Mode: {mode}")
-    logger.info(f"Epochs: {epochs}")
-    logger.info(f"Batch size: {batch_size}")
-    logger.info(f"Learning rate: {learning_rate}")
-    logger.info(f"Early stopping: {early_stopping}")
-    logger.info(f"Dropout: {dropout}")
-    logger.info(f"Fusion dim: {d_fused}")
-    logger.info(f"Attn heads: {num_heads}")
-    logger.info(f"Attn layers: {num_layers}")
-    logger.info(f"Pre-generated samples: {use_pregenerated}")
-    logger.info("=" * 60)
-    
-    # Train
+    skip_precompute_if_cached = parse_bool(conf.get('skip_precompute_if_cached'), default=False)
+    distributed_backend = conf.get('distributed_backend', 'spark')
+    if distributed_backend != 'spark':
+        raise ValueError("Spark is the only supported training backend")
+
+    sample_count = len(db.get_samples(split='train'))
+    logger.info("Using samples table for training (train split has %s samples)", sample_count)
+
+    device = 'cpu'
+
+    logger.info("=" * 80)
+    logger.info("VIDEO CLASSIFIER TRAINING (%s)", fusion_type)
+    logger.info("=" * 80)
+    logger.info("Mode: %s", mode)
+    logger.info("Fusion/head type: %s", fusion_type)
+    logger.info("Epochs: %s", epochs)
+    logger.info("Batch size: %s", batch_size)
+    logger.info("Learning rate: %s", learning_rate)
+    logger.info("Early stopping: %s", early_stopping)
+    logger.info("Dropout: %s", dropout)
+    logger.info("Fusion dim: %s", d_fused)
+    logger.info("Attn heads: %s", num_heads)
+    logger.info("Attn layers: %s", num_layers)
+    logger.info("Device: %s", device)
+    logger.info("Distributed backend: %s", distributed_backend)
+    logger.info("Skip precompute if cached: %s", skip_precompute_if_cached)
+    logger.info("=" * 80)
+
     try:
-        train_with_advanced_fusion(
+        model_id = train_with_advanced_fusion(
             mode=mode,
+            fusion_type=fusion_type,
             num_epochs=epochs,
             batch_size=batch_size,
             learning_rate=learning_rate,
-            device='cpu',
+            device=device,
             early_stopping=early_stopping,
             dropout=dropout,
             d_fused=d_fused,
             num_heads=num_heads,
             num_layers=num_layers,
-            use_pregenerated_samples=use_pregenerated
+            distributed_backend=distributed_backend,
+            skip_precompute_if_cached=skip_precompute_if_cached,
         )
-        
-        logger.info("✅ Training completed!")
-        
+        db.update_training_job(conf['job_id'], 'processing', model_id=model_id)
+        logger.info("Training completed for fusion_type=%s", fusion_type)
+        return model_id
     except Exception as e:
-        logger.error(f"❌ Training failed: {e}", exc_info=True)
-        raise
-
-
-def train_attention_fusion(**context):
-    """Train with AttentionFusionClassifier (powerful, for GPU)."""
-    import torch
-    
-    # Import training function
-    sys.path.insert(0, '/opt/airflow')
-    from common.pipelines.train_with_advanced_fusion import train_with_advanced_fusion
-    
-    # Get config
-    conf = context.get('dag_run').conf or {}
-    mode = conf.get('mode', os.environ.get('MODEL_MODE', config.system.get('mode', 'ultra_light')))
-    epochs = int(conf.get('epochs', os.environ.get('TRAIN_EPOCHS', config.training.get('epochs', 20))))
-    batch_size = int(conf.get('batch_size', 8))
-    learning_rate = float(conf.get('learning_rate', 5e-5))
-    
-    # Auto-detect pregenerated samples
-    use_pregenerated = conf.get('use_pregenerated_samples', None)
-    if use_pregenerated is None:
-        v2_count = len(db.get_training_samples_v2(split='train'))
-        use_pregenerated = v2_count > 0
-        logger.info(f"Auto-detected use_pregenerated_samples={use_pregenerated} (v2 has {v2_count} samples)")
-    
-    logger.info("=" * 80)
-    logger.info("TRAINING WITH ATTENTION FUSION (Powerful)")
-    logger.info("=" * 80)
-    logger.info(f"Mode: {mode}")
-    logger.info(f"Epochs: {epochs}")
-    logger.info(f"Batch size: {batch_size}")
-    logger.info(f"Learning rate: {learning_rate}")
-    logger.info(f"Pre-generated samples: {use_pregenerated}")
-    logger.info("=" * 80)
-    
-    # Check GPU availability
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    if device == 'cpu':
-        logger.warning("⚠️ GPU not available, training on CPU (will be slow)")
-    
-    # Train
-    try:
-        train_with_advanced_fusion(
-            mode=mode,
-            fusion_type='attention',
-            num_epochs=epochs,
-            batch_size=batch_size,
-            learning_rate=learning_rate,
-            device=device,
-            use_pregenerated_samples=use_pregenerated
-        )
-        
-        logger.info("✅ Attention fusion training completed successfully!")
-        
-    except Exception as e:
-        logger.error(f"❌ Training failed: {e}", exc_info=True)
+        db.update_training_job(conf['job_id'], 'error', error=str(e))
+        logger.error("Training failed for fusion_type=%s: %s", fusion_type, e, exc_info=True)
         raise
 
 
@@ -247,27 +296,21 @@ def validate_trained_models(**context):
     """
     Validate that models were trained and registered correctly.
     """
-    conf = context.get('dag_run').conf or {}
-    mode = conf.get('mode', os.environ.get('MODEL_MODE', config.system.get('mode', 'ultra_light')))
+    conf = training_conf(context)
+    mode = normalize_mode(conf.get('mode'))
     
     logger.info("=" * 80)
     logger.info("VALIDATING TRAINED MODELS")
     logger.info("=" * 80)
     
-    # Check if fusion model is registered
+    fusion_type = normalize_fusion_type(conf.get('fusion_type', os.environ.get('FUSION_TYPE', 'gated')))
+
+    # Check if selected model is registered
     active_models = db.get_active_models(mode)
     
-    # Model name is 'fusion_gated' (simplified pipeline)
-    model_type = 'fusion_gated'
+    model_type = FUSION_TYPE_TO_MODEL_TYPE[fusion_type]
     if model_type not in active_models:
-        # Fallback: check for any fusion model
-        fusion_models = [k for k in active_models.keys() if k.startswith('fusion')]
-        if fusion_models:
-            model_type = fusion_models[0]
-            logger.info(f"Using fallback model: {model_type}")
-        else:
-            logger.error(f"❌ No fusion model found in registry!")
-            raise ValueError(f"No fusion model was registered")
+        raise ValueError(f"No active {model_type} model was registered for mode={mode}")
     
     model_info = active_models[model_type]
     logger.info(f"✅ Found active model: {model_type}")
@@ -296,8 +339,8 @@ def create_default_fusion_config(**context):
     Note: With advanced fusion, weights are learned, not manually set.
     But we keep this for backward compatibility with inference code.
     """
-    conf = context.get('dag_run').conf or {}
-    mode = conf.get('mode', os.environ.get('MODEL_MODE', config.system.get('mode', 'ultra_light')))
+    conf = training_conf(context)
+    mode = normalize_mode(conf.get('mode'))
     
     # Check if config already exists
     existing_config = db.get_fusion_config(mode)
@@ -324,9 +367,9 @@ def create_default_fusion_config(**context):
 
 def log_training_summary(**context):
     """Log training summary and next steps."""
-    conf = context.get('dag_run').conf or {}
-    mode = conf.get('mode', os.environ.get('MODEL_MODE', 'ultra_light'))
-    fusion_type = conf.get('fusion_type', 'gated')
+    conf = training_conf(context)
+    mode = normalize_mode(conf.get('mode'))
+    fusion_type = normalize_fusion_type(conf.get('fusion_type', os.environ.get('FUSION_TYPE', 'gated')))
     
     logger.info("=" * 80)
     logger.info("TRAINING PIPELINE COMPLETED SUCCESSFULLY")
@@ -338,8 +381,12 @@ def log_training_summary(**context):
     logger.info("1. Check model in database: GET /api/models")
     logger.info("2. Test inference: POST /api/upload")
     logger.info("3. Monitor predictions: GET /api/statistics")
-    logger.info("4. Visualize fusion behavior (if using gated):")
-    logger.info("   python backend/common/visualize_fusion.py")
+    if fusion_type == 'gated':
+        logger.info("4. Visualize fusion behavior:")
+        logger.info("   python backend/common/visualize_fusion.py")
+    else:
+        logger.info("4. Compare this baseline against fusion_gated in model_registry/training_metrics")
+    db.update_training_job(conf['job_id'], 'completed')
     logger.info("=" * 80)
 
 
@@ -347,13 +394,18 @@ def log_training_summary(**context):
 with DAG(
     'training_advanced_fusion',
     default_args=default_args,
-    description='Training pipeline with Advanced Fusion (Gated or Attention)',
+    description='Training pipeline for gated fusion and three lightweight baselines',
     schedule_interval=None,  # Manual trigger or triggered by preprocessing
     catchup=False,
     max_active_runs=1,
     tags=['training', 'ml', 'advanced_fusion'],
 ) as dag:
     
+    task_load_request = PythonOperator(
+        task_id='load_training_request',
+        python_callable=load_training_request,
+    )
+
     # Step 1: Check requirements
     task_check = PythonOperator(
         task_id='check_requirements',
@@ -369,13 +421,25 @@ with DAG(
     # Step 3a: Train Gated Fusion (lightweight)
     task_train_gated = PythonOperator(
         task_id='train_gated_fusion',
-        python_callable=train_gated_fusion,
+        python_callable=_train_with_head,
     )
     
-    # Step 3b: Train Attention Fusion (powerful)
-    task_train_attention = PythonOperator(
-        task_id='train_attention_fusion',
-        python_callable=train_attention_fusion,
+    # Step 3b: Train image-only baseline
+    task_train_image_only = PythonOperator(
+        task_id='train_image_only_baseline',
+        python_callable=_train_with_head,
+    )
+
+    # Step 3c: Train text-only baseline
+    task_train_text_only = PythonOperator(
+        task_id='train_text_only_baseline',
+        python_callable=_train_with_head,
+    )
+
+    # Step 3d: Train fixed average-fusion baseline
+    task_train_average = PythonOperator(
+        task_id='train_average_baseline',
+        python_callable=_train_with_head,
     )
     
     # Step 4: Join (empty operator)
@@ -403,8 +467,14 @@ with DAG(
     )
     
     # Define dependencies
-    task_check >> task_decide
-    task_decide >> [task_train_gated, task_train_attention]
-    [task_train_gated, task_train_attention] >> task_join
-    task_join >> task_validate >> task_fusion_config >> task_summary
+    task_load_request >> task_check >> task_decide
+    train_tasks = [
+        task_train_gated,
+        task_train_image_only,
+        task_train_text_only,
+        task_train_average,
+    ]
 
+    task_decide >> train_tasks
+    train_tasks >> task_join
+    task_join >> task_validate >> task_fusion_config >> task_summary

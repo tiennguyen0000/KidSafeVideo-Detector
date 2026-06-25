@@ -21,6 +21,8 @@ from typing import List, Dict, Iterator, Optional, Tuple
 from io import BytesIO
 from dataclasses import dataclass
 
+from common.modes import normalize_mode
+
 logger = logging.getLogger(__name__)
 
 import sys
@@ -71,8 +73,8 @@ class SparkBatchProcessor:
             mode: Model mode ('ultra_light' or 'balanced')
         """
         self.storage_config = storage_config
-        self.mode = mode
-        logger.info(f"SparkBatchProcessor configured for mode: {mode}")
+        self.mode = normalize_mode(mode)
+        logger.info(f"SparkBatchProcessor configured for mode: {self.mode}")
     
     def batch_inference(
         self,
@@ -157,12 +159,8 @@ class SparkBatchProcessor:
             d_img = model_cfg.get('image_embedding_dim', 1280)
             d_txt = model_cfg.get('text_embedding_dim', 768)
             
-            # Get model metadata to extract training config (for d_fused, dropout, etc.)
-            # Try to load from database, fallback to defaults
-            d_fused = 256
-            dropout = 0.3
-            num_heads = 4
-            use_multihead_pool = (mode == 'balanced')
+            # Model architecture metadata is required; guessing creates invalid checkpoints.
+            training_config = None
             
             if model_path:
                 try:
@@ -181,13 +179,18 @@ class SparkBatchProcessor:
                         elif training_config is None:
                             training_config = {}
                         
-                        d_fused = training_config.get('d_fused', 256)
-                        dropout = training_config.get('dropout', 0.3)
-                        num_heads = training_config.get('num_heads', 4)
-                        use_multihead_pool = training_config.get('use_multihead_pool', (mode == 'balanced'))
+                        d_fused = training_config['d_fused']
+                        dropout = training_config['dropout']
+                        num_heads = training_config['num_heads']
+                        num_layers = training_config['num_layers']
+                        use_multihead_pool = training_config['use_multihead_pool']
+                        fusion_type = training_config['fusion_type']
                         logger.debug(f"Loaded model config: d_fused={d_fused}, dropout={dropout}, num_heads={num_heads}, multihead={use_multihead_pool}")
                 except Exception as e:
-                    logger.warning(f"Could not load model metadata, using defaults: {e}")
+                    raise ValueError(f"Could not load required model metadata: {e}") from e
+
+            if not training_config:
+                raise ValueError(f"Missing training_config for active model {model_path}")
             
             # Initialize encoders (once per partition) - same as training
             img_encoder = get_image_encoder(mode, num_classes=None, config=model_cfg)
@@ -212,15 +215,19 @@ class SparkBatchProcessor:
                         d_fused=d_fused,
                         dropout=dropout,
                         num_heads=num_heads,
-                        num_layers=1,
-                        use_multihead_pool=use_multihead_pool
+                        num_layers=num_layers,
+                        use_multihead_pool=use_multihead_pool,
+                        fusion_type=fusion_type,
                     )
-                    fusion_model.load_state_dict(state)
+                    fusion_model.img_attn_pool.load_state_dict(state['img_attn_pool'])
+                    fusion_model.txt_attn_pool.load_state_dict(state['txt_attn_pool'])
+                    fusion_model.fusion.load_state_dict(state['fusion'])
                     fusion_model.eval()
                     
                     logger.debug(f"Loaded fusion model: d_fused={d_fused}, dropout={dropout}, multihead={use_multihead_pool}")
                 except Exception as e:
                     logger.error(f"Failed to load fusion model: {e}", exc_info=True)
+                    raise RuntimeError(f"Failed to load fusion model: {e}") from e
             
             # Process each sample
             for sample_id in sample_list:
@@ -297,13 +304,7 @@ class SparkBatchProcessor:
                                 'status': 'success',
                             }
                     else:
-                        yield {
-                            'sample_id': sample_id,
-                            'y_pred': 'Safe',
-                            'probabilities': {},
-                            'confidence': 0.5,
-                            'status': 'no_model',
-                        }
+                        raise RuntimeError("Fusion model is unavailable")
                         
                 except Exception as e:
                     logger.error(f"Failed to process {sample_id}: {e}")

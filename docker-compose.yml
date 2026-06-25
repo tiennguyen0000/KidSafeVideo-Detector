@@ -1,18 +1,127 @@
 services:
-  postgres:
-    image: postgres:16
-    container_name: video_classifier_postgres
+  # ========================================================================
+  # CITUS DISTRIBUTED DATABASE - 5 Node Cluster (1 Coordinator + 4 Workers)
+  # ========================================================================
+  # Source of truth: the application runs only on the distributed Citus schema.
+  
+  postgres_coordinator:
+    image: citusdata/citus:12.1
+    container_name: citus_coordinator
+    hostname: postgres_coordinator
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      PGPASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - pgdata:/var/lib/postgresql/data
-      - ./docker/init-db:/docker-entrypoint-initdb.d
+      - pgdata_coordinator:/var/lib/postgresql/data
+      - ./docker/init-db/00-citus-init.sql:/docker-entrypoint-initdb.d/00-citus-init.sql
+      - ./docker/init-db/01-init-distributed.sql:/docker-entrypoint-initdb.d/01-init-distributed.sql
+      - ./docker/init-db/02-horizontal-fragmentation.sql:/docker-entrypoint-initdb.d/02-horizontal-fragmentation.sql
+      - ./docker/init-db/07-add-mode-jobs.sql:/docker-entrypoint-initdb.d/07-add-mode-jobs.sql
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+    depends_on:
+      - postgres_worker_1
+      - postgres_worker_2
+      - postgres_worker_3
+      - postgres_worker_4
+
+  postgres_worker_1:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_1
+    hostname: postgres_worker_1
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_1:/var/lib/postgresql/data
+    ports:
+      - "5543:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+
+  postgres_worker_2:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_2
+    hostname: postgres_worker_2
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_2:/var/lib/postgresql/data
+    ports:
+      - "5544:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+
+  postgres_worker_3:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_3
+    hostname: postgres_worker_3
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_3:/var/lib/postgresql/data
+    ports:
+      - "5545:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - video_classifier_network
+
+  postgres_worker_4:
+    image: citusdata/citus:12.1
+    container_name: citus_worker_4
+    hostname: postgres_worker_4
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
+      PGDATA: /var/lib/postgresql/data
+      CITUS_ROLE: worker
+    volumes:
+      - pgdata_worker_4:/var/lib/postgresql/data
+    ports:
+      - "5546:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -68,6 +177,12 @@ services:
     volumes:
       - zookeeper-data:/var/lib/zookeeper/data
       - zookeeper-logs:/var/lib/zookeeper/log
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
     networks:
       - video_classifier_network
 
@@ -75,7 +190,9 @@ services:
     image: confluentinc/cp-kafka:7.5.0
     container_name: video_classifier_kafka
     depends_on:
-      - zookeeper
+      zookeeper:
+        condition: service_healthy
+    restart: on-failure
     ports:
       - "9092:9092"
       - "29092:29092"
@@ -113,6 +230,10 @@ services:
       kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic video-preprocessing --partitions 3 --replication-factor 1 &&
       kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic video-inference --partitions 3 --replication-factor 1 &&
       kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic video-training --partitions 1 --replication-factor 1 &&
+      kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic video-inference-ultra-light --partitions 3 --replication-factor 1 &&
+      kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic video-inference-balanced --partitions 3 --replication-factor 1 &&
+      kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic video-training-ultra-light --partitions 1 --replication-factor 1 &&
+      kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic video-training-balanced --partitions 1 --replication-factor 1 &&
       kafka-topics --bootstrap-server kafka:9092 --create --if-not-exists --topic video-status --partitions 3 --replication-factor 1 &&
       echo 'Topics created successfully!' &&
       kafka-topics --bootstrap-server kafka:9092 --list
@@ -164,9 +285,24 @@ services:
       retries: 3
       start_period: 10s
     depends_on:
-      postgres:
+      postgres_coordinator:
         condition: service_healthy
       minio:
+        condition: service_healthy
+    networks:
+      - video_classifier_network
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    image: video_classifier_frontend
+    container_name: video_classifier_frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      api:
         condition: service_healthy
     networks:
       - video_classifier_network
@@ -179,6 +315,7 @@ services:
       dockerfile: docker/airflow.Dockerfile
     image: video_classifier_airflow_base
     container_name: video_classifier_airflow
+    shm_size: "3gb"
     environment:
       - AIRFLOW_UID=${AIRFLOW_UID}
       - AIRFLOW__CORE__EXECUTOR=${AIRFLOW__CORE__EXECUTOR}
@@ -195,6 +332,11 @@ services:
       - AIRFLOW__WEBSERVER__WEB_SERVER_PORT=8080
       - AIRFLOW__WEBSERVER__WORKERS=2
       - AIRFLOW__WEBSERVER__WORKER_REFRESH_INTERVAL=30
+      # Hugging Face / Torch cache persistence
+      - HF_HOME=/home/airflow/.cache/huggingface
+      - HUGGINGFACE_HUB_CACHE=/home/airflow/.cache/huggingface/hub
+      - TRANSFORMERS_CACHE=/home/airflow/.cache/huggingface/transformers
+      - TORCH_HOME=/home/airflow/.cache/torch
       # App environment
       - APP_BASE_DIR=/opt/airflow
       - MODEL_MODE=${MODEL_MODE}
@@ -223,11 +365,13 @@ services:
       - ./backend/airflow/dags:/opt/airflow/dags:ro
       - ./backend/common:/opt/airflow/common:ro
       - ./backend/scripts:/opt/airflow/scripts:ro
+      - ./docker/init-db:/opt/docker/init-db:ro
       - ./config:/opt/airflow/config:ro
       - ./data:/opt/airflow/data
       - airflow-logs:/opt/airflow/logs
+      - airflow-cache:/home/airflow/.cache
     ports:
-      - "8080:8080"
+      - "8081:8080"
     healthcheck:
       test: ["CMD-SHELL", "curl --fail http://localhost:8080/health || exit 1"]
       interval: 30s
@@ -235,7 +379,7 @@ services:
       retries: 5
       start_period: 90s
     depends_on:
-      postgres:
+      postgres_coordinator:
         condition: service_healthy
       minio:
         condition: service_healthy
@@ -243,6 +387,8 @@ services:
       bash -c '
       set -e &&
       echo "Initializing Airflow database..." &&
+      airflow db init &&
+      echo "Applying Airflow migrations..." &&
       airflow db migrate &&
       echo "Creating admin user..." &&
       airflow users create --username admin --password admin --firstname Admin --lastname User --role Admin --email admin@example.com 2>/dev/null || echo "User already exists" &&
@@ -256,8 +402,13 @@ services:
       - video_classifier_network
 
 volumes:
-  pgdata:
+  pgdata_coordinator:
+  pgdata_worker_1:
+  pgdata_worker_2:
+  pgdata_worker_3:
+  pgdata_worker_4:
   minio-data:
+  airflow-cache:
   airflow-logs:
   zookeeper-data:
   zookeeper-logs:

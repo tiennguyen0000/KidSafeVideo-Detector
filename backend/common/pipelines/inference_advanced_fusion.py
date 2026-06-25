@@ -23,7 +23,11 @@ from io import BytesIO
 from common.io import db, storage, config
 from common.models.text_encoder import get_text_encoder
 from common.models.image_encoder import get_image_encoder
-from common.models.advanced_fusion import GatedFusionClassifier, AttentionFusionClassifier, LABELS
+from common.modes import get_mode_config, normalize_mode
+from common.models.advanced_fusion import (
+    GatedFusionClassifier,
+    LABELS,
+)
 
 # Import pooling classes from training pipeline to avoid duplication
 from common.pipelines.train_with_advanced_fusion import (
@@ -39,24 +43,26 @@ NUM_TRANSCRIPT_CHUNKS = 5
 
 class VideoClassifierWithAttnPool(nn.Module):
     """
-    Video classifier with attention pooling and gated fusion.
+    Video classifier with attention pooling and the supported report-aligned heads.
     
     Architecture:
         Image: [16, d_img] → AttnPool → [d_img]
         Text:  [5, d_txt]  → AttnPool → [d_txt]
-        Fusion: GatedFusion(img_emb, txt_emb) → logits
+        Fusion: GatedFusion or fixed baselines → logits
     
     Supports both simple AttentionPooling and MultiHeadAttentionPooling.
     """
     
     def __init__(self, d_img: int, d_txt: int, 
                  d_fused: int = 256, dropout: float = 0.0,
-                 use_multihead_pool: bool = False, num_heads: int = 4):
+                 use_multihead_pool: bool = False, num_heads: int = 4,
+                 num_layers: int = 1, fusion_type: str = 'gated'):
         super().__init__()
         
         self.d_img = d_img
         self.d_txt = d_txt
         self.use_multihead_pool = use_multihead_pool
+        self.fusion_type = fusion_type
         
         # Attention pooling layers
         if use_multihead_pool:
@@ -69,7 +75,6 @@ class VideoClassifierWithAttnPool(nn.Module):
             self.img_attn_pool = AttentionPooling(d_img)
             self.txt_attn_pool = AttentionPooling(d_txt)
         
-        # Gated Fusion classifier
         self.fusion = GatedFusionClassifier(
             d_img=d_img,
             d_txt=d_txt,
@@ -132,24 +137,25 @@ def load_advanced_fusion_models(mode='ultra_light'):
             - text_encoder: Text encoder model
             - image_encoder: Image encoder model
             - fusion_model: VideoClassifierWithAttnPool (AttnPool + GatedFusion)
-            - fusion_type: 'gated' or 'attention'
+            - fusion_type: 'gated'
             - mode: Mode used
     """
+    mode = normalize_mode(mode)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     logger.info(f"Loading advanced fusion models for mode={mode}, device={device}")
     
     # Get active models from registry
     active_models = db.get_active_models(mode)
     
-    # Find fusion model
+    # Find fusion model. Prefer gated for production inference; baselines are
+    # registered under baseline_* and are intentionally not auto-loaded here.
     fusion_type = None
     fusion_artifact_path = None
     
-    for model_type, model_info in active_models.items():
-        if model_type.startswith('fusion_'):
-            fusion_type = model_type.replace('fusion_', '')  # 'gated' or 'attention'
-            fusion_artifact_path = model_info['artifact_path']
-            break
+    model_info = active_models.get('fusion_gated')
+    if model_info:
+        fusion_type = 'gated'
+        fusion_artifact_path = model_info['artifact_path']
     
     if not fusion_type or not fusion_artifact_path:
         logger.error("No active fusion model found. Use legacy inference or train fusion model first.")
@@ -158,10 +164,11 @@ def load_advanced_fusion_models(mode='ultra_light'):
     logger.info(f"Found fusion model: {fusion_type}")
     
     # Get model config
-    model_config = config.models.get(mode, {})
+    model_config = get_mode_config(config, mode)
+    training_config = model_info.get('training_config') or {}
     d_img = model_config.get('image_embedding_dim', 1280)
     d_txt = model_config.get('text_embedding_dim', 384)
-    d_fused = model_config.get('hidden_dim', 256)  # Use hidden_dim as d_fused
+    d_fused = training_config.get('d_fused', model_config.get('hidden_dim', 256))
     
     # Initialize encoders (without classifier heads)
     logger.info("Loading text encoder...")
@@ -181,13 +188,11 @@ def load_advanced_fusion_models(mode='ultra_light'):
         os.unlink(tmp.name)
     
     # Detect if MultiHeadAttentionPooling was used (check for 'queries' in img_attn_pool)
-    use_multihead_pool = False
-    if 'img_attn_pool' in state_dict:
-        if 'queries' in state_dict['img_attn_pool']:
-            use_multihead_pool = True
-            logger.info("Detected MultiHeadAttentionPooling architecture")
-        else:
-            logger.info("Detected simple AttentionPooling architecture")
+    use_multihead_pool = training_config.get('use_multihead_pool')
+    if use_multihead_pool is None:
+        raise ValueError(f"Model metadata missing use_multihead_pool for {fusion_artifact_path}")
+
+    fusion_type = state_dict.get('fusion_type', fusion_type)
     
     # Initialize VideoClassifierWithAttnPool (matching training architecture)
     logger.info(f"Loading {fusion_type} fusion model...")
@@ -197,7 +202,10 @@ def load_advanced_fusion_models(mode='ultra_light'):
         d_txt=d_txt,
         d_fused=d_fused,
         dropout=0.0,  # No dropout for inference
-        use_multihead_pool=use_multihead_pool
+        use_multihead_pool=use_multihead_pool,
+        num_heads=training_config.get('num_heads', 4),
+        num_layers=training_config.get('num_layers', 1),
+        fusion_type=fusion_type,
     )
     
     # Load weights
@@ -211,7 +219,7 @@ def load_advanced_fusion_models(mode='ultra_light'):
         logger.info("  Loaded txt_attn_pool")
     if 'fusion' in state_dict:
         fusion_model.fusion.load_state_dict(state_dict['fusion'])
-        logger.info("  Loaded fusion (GatedFusionClassifier)")
+        logger.info(f"  Loaded fusion ({fusion_type})")
     
     logger.info(f"✅ Loaded fusion model from {fusion_artifact_path}")
     
@@ -225,7 +233,8 @@ def load_advanced_fusion_models(mode='ultra_light'):
         'mode': mode,
         'device': device,
         'd_img': d_img,
-        'd_txt': d_txt
+        'd_txt': d_txt,
+        'artifact_path': fusion_artifact_path,
     }
 
 
@@ -337,12 +346,32 @@ def load_sample_from_minio(sample_id: str, mode: str) -> tuple:
     """
     frames = []
     chunks = []
+
+    expected_frame_count = NUM_FRAME_SEGMENTS
+    try:
+        sample_rows = db.execute(
+            "SELECT selected_frames FROM samples WHERE sample_id = %s LIMIT 1",
+            (sample_id,),
+            fetch=True,
+        )
+        if sample_rows:
+            selected_frames = sample_rows[0].get('selected_frames')
+            if selected_frames:
+                frame_indices = (
+                    json.loads(selected_frames)
+                    if isinstance(selected_frames, str)
+                    else selected_frames
+                )
+                if isinstance(frame_indices, list) and frame_indices:
+                    expected_frame_count = min(NUM_FRAME_SEGMENTS, len(frame_indices))
+    except Exception:
+        logger.debug(f"Could not determine expected frame count for sample={sample_id}", exc_info=True)
     
     # Load frames
-    for i in range(NUM_FRAME_SEGMENTS):
+    for i in range(expected_frame_count):
         frame_path = f"samples/{sample_id}/frame_{i:02d}.jpg"
         try:
-            data = storage.download_data(frame_path)
+            data = storage.download_data(frame_path, silent=True)
             if data:
                 img = Image.open(BytesIO(data)).convert('RGB')
                 frames.append(img)
@@ -377,7 +406,13 @@ def get_cached_models(mode='ultra_light'):
     Returns:
         Models dict from load_advanced_fusion_models()
     """
-    if mode not in _MODEL_CACHE:
+    mode = normalize_mode(mode)
+    active_model = db.get_active_models(mode).get('fusion_gated')
+    if not active_model:
+        raise ValueError(f"No active fusion_gated model found for mode {mode}")
+
+    cached = _MODEL_CACHE.get(mode)
+    if not cached or cached.get('artifact_path') != active_model['artifact_path']:
         logger.info(f"Loading models into cache for mode={mode}")
         _MODEL_CACHE[mode] = load_advanced_fusion_models(mode)
     else:
@@ -391,4 +426,3 @@ def clear_model_cache():
     global _MODEL_CACHE
     _MODEL_CACHE = {}
     logger.info("Model cache cleared")
-

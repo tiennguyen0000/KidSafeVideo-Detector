@@ -24,7 +24,11 @@ def search_videos(**context):
     
     conf = context["dag_run"].conf or {}
     keyword = conf.get("keyword", "")
-    max_results = conf.get("max_results", 24)
+    try:
+        requested_results = int(conf.get("max_results", 24))
+    except (TypeError, ValueError):
+        requested_results = 24
+    target_total = max(1, requested_results)
     dag_run_id = context["dag_run"].run_id
     
     if not keyword:
@@ -34,26 +38,35 @@ def search_videos(**context):
     all_videos = []
     
     # =========================================================================
-    # Search YouTube only (25 videos: 13 regular + 12 shorts)
+    # Search YouTube only.
+    # Keep a balanced mix of regular videos and shorts while respecting
+    # the requested total count from the API/frontend.
     # =========================================================================
-    logger.info(f"Searching YouTube for: {keyword}")
+    regular_target = max(1, target_total - (target_total // 2))
+    short_target = max(0, target_total - regular_target)
+
+    logger.info(
+        f"Searching YouTube for: {keyword} (target_total={target_total}, "
+        f"regular_target={regular_target}, short_target={short_target})"
+    )
     try:
         youtube = YouTubeService()
 
-        # Search 25 videos: 13 regular + 12 shorts
-        # 1) Search video thường (13 videos)
+        # 1) Search regular videos
         youtube_videos = youtube.search_videos(
             keyword=keyword,
             video_type="video",
-            max_results=13
+            max_results=regular_target
         )
 
-        # 2) Search Shorts (12 videos)
-        youtube_shorts = youtube.search_videos(
-            keyword=keyword,
-            video_type="short",
-            max_results=12
-        )
+        # 2) Search Shorts
+        youtube_shorts = []
+        if short_target > 0:
+            youtube_shorts = youtube.search_videos(
+                keyword=keyword,
+                video_type="short",
+                max_results=short_target
+            )
 
         # Add platform info + merge + dedup
         merged = {}
@@ -73,17 +86,15 @@ def search_videos(**context):
 
     
     # =========================================================================
-    # Limit to 25 videos total (random sampling if exceeds)
+    # Limit to the requested total (random sampling if exceeds)
     # =========================================================================
     logger.info(f"Total: {len(all_videos)} videos from YouTube (before limit)")
     
-    # Limit to 25 videos total - random sample if exceeds
-    max_videos = 25
-    if len(all_videos) > max_videos:
+    if len(all_videos) > target_total:
         import random
         random.shuffle(all_videos)  # Shuffle for random selection
-        all_videos = all_videos[:max_videos]
-        logger.info(f"Limited to {max_videos} videos (randomly selected)")
+        all_videos = all_videos[:target_total]
+        logger.info(f"Limited to {target_total} videos (randomly selected)")
     
     # Cache results in database (cross-container via PostgreSQL)
     queue.cache_search_results(dag_run_id, all_videos)

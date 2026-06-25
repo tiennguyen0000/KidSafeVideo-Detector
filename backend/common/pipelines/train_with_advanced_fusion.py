@@ -21,8 +21,10 @@ import json
 import random
 import logging
 import tempfile
+import copy
+import gc
 from datetime import datetime
-from typing import Dict, List
+from typing import Dict, List, Any
 from dataclasses import dataclass, field
 from collections import Counter
 
@@ -40,8 +42,13 @@ from common.io import db, storage, config
 from common.models.text_encoder import get_text_encoder
 from common.models.image_encoder import get_image_encoder
 from common.models.advanced_fusion import (
-    GatedFusionClassifier, AttentionFusionClassifier, 
+    GatedFusionClassifier,
     compute_classification_loss, LABELS, NUM_CLASSES
+)
+from common.models.baseline_fusion import (
+    ImageOnlyClassifier,
+    TextOnlyClassifier,
+    AverageFusionClassifier,
 )
 
 # ============================================================================
@@ -55,6 +62,43 @@ IDX_TO_LABEL = {idx: label for label, idx in LABEL_TO_IDX.items()}
 
 NUM_FRAMES = 16      # Matches preprocessing
 NUM_CHUNKS = 5       # Matches preprocessing
+
+FUSION_TYPE_TO_MODEL_TYPE = {
+    'gated': 'fusion_gated',
+    'image_only': 'baseline_image_only',
+    'text_only': 'baseline_text_only',
+    'average': 'baseline_average',
+}
+
+FUSION_TYPE_TO_VERSION_PREFIX = {
+    'gated': 'gated',
+    'image_only': 'image_only',
+    'text_only': 'text_only',
+    'average': 'average',
+}
+
+SUPPORTED_FUSION_TYPES = set(FUSION_TYPE_TO_MODEL_TYPE)
+
+
+def normalize_fusion_type(fusion_type: str) -> str:
+    """Normalize UI/API aliases to canonical training fusion types."""
+    aliases = {
+        'image': 'image_only',
+        'img_only': 'image_only',
+        'image-only': 'image_only',
+        'text': 'text_only',
+        'txt_only': 'text_only',
+        'text-only': 'text_only',
+        'avg': 'average',
+        'mean': 'average',
+    }
+    normalized = aliases.get((fusion_type or 'gated').strip().lower(), (fusion_type or 'gated').strip().lower())
+    if normalized not in SUPPORTED_FUSION_TYPES:
+        raise ValueError(
+            f"Unsupported fusion_type={fusion_type!r}. "
+            f"Expected one of: {sorted(SUPPORTED_FUSION_TYPES)}"
+        )
+    return normalized
 
 
 # ============================================================================
@@ -293,6 +337,40 @@ def compute_metrics(y_true: List[int], y_pred: List[int], loss: float) -> Metric
     )
 
 
+def metrics_from_confusion_matrix(confusion_matrix: np.ndarray, loss: float) -> Metrics:
+    """Build aggregate metrics from a confusion matrix."""
+    cm = np.array(confusion_matrix, dtype=float)
+    total = cm.sum()
+    accuracy = float(np.trace(cm) / total) if total > 0 else 0.0
+
+    per_class = {}
+    precisions, recalls, f1s = [], [], []
+
+    for idx, label in IDX_TO_LABEL.items():
+        tp = cm[idx, idx]
+        fp = cm[:, idx].sum() - tp
+        fn = cm[idx, :].sum() - tp
+
+        prec = float(tp / (tp + fp)) if (tp + fp) > 0 else 0.0
+        rec = float(tp / (tp + fn)) if (tp + fn) > 0 else 0.0
+        f1 = float(2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+
+        per_class[label] = {'precision': prec, 'recall': rec, 'f1': f1}
+        precisions.append(prec)
+        recalls.append(rec)
+        f1s.append(f1)
+
+    return Metrics(
+        loss=float(loss),
+        accuracy=accuracy,
+        precision=float(np.mean(precisions)) if precisions else 0.0,
+        recall=float(np.mean(recalls)) if recalls else 0.0,
+        f1=float(np.mean(f1s)) if f1s else 0.0,
+        per_class=per_class,
+        confusion_matrix=cm.astype(int),
+    )
+
+
 # ============================================================================
 # PRINTING UTILITIES
 # ============================================================================
@@ -350,6 +428,16 @@ def print_class_distribution(samples: List[Dict], split: str):
 # ============================================================================
 CACHE_DIR = "/tmp/embedding_cache"
 MINIO_EMBEDDING_PREFIX = "embeddings"  # embeddings/{mode}/{sample_id}.pt
+EMBEDDING_CACHE_METADATA_FILE = "_cache_metadata.json"
+
+
+def build_embedding_cache_metadata(mode: str, d_img: int, d_txt: int) -> Dict[str, Any]:
+    """Build stable metadata describing one embedding-cache namespace."""
+    return {
+        'mode': mode,
+        'd_img': d_img,
+        'd_txt': d_txt,
+    }
 
 
 class EmbeddingCacheManager:
@@ -383,6 +471,57 @@ class EmbeddingCacheManager:
     def _get_local_path(self, sample_id: str) -> str:
         """Get local cache path for a sample."""
         return os.path.join(self.local_cache_dir, f"{sample_id}.pt")
+
+    def _get_local_metadata_path(self) -> str:
+        """Get local cache metadata path."""
+        return os.path.join(self.local_cache_dir, EMBEDDING_CACHE_METADATA_FILE)
+
+    def _get_minio_metadata_path(self) -> str:
+        """Get MinIO metadata object path."""
+        return f"{self.minio_prefix}/{EMBEDDING_CACHE_METADATA_FILE}"
+
+    def get_local_metadata(self) -> Dict[str, Any] | None:
+        """Load cache metadata from local disk when available."""
+        metadata_path = self._get_local_metadata_path()
+        if not os.path.exists(metadata_path):
+            return None
+
+        try:
+            with open(metadata_path, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except Exception as e:
+            logger.warning(f"Failed to read local cache metadata: {e}")
+            return None
+
+    def save_local_metadata(self, metadata: Dict[str, Any]) -> None:
+        """Persist cache metadata locally."""
+        os.makedirs(self.local_cache_dir, exist_ok=True)
+        with open(self._get_local_metadata_path(), 'w', encoding='utf-8') as f:
+            json.dump(metadata, f)
+
+    def get_minio_metadata(self) -> Dict[str, Any] | None:
+        """Load cache metadata from MinIO when available."""
+        try:
+            data = storage.download_data(self._get_minio_metadata_path(), silent=True)
+            if not data:
+                return None
+            return json.loads(data.decode('utf-8'))
+        except Exception as e:
+            logger.warning(f"Failed to read MinIO cache metadata: {e}")
+            return None
+
+    def upload_metadata(self, metadata: Dict[str, Any]) -> bool:
+        """Persist cache metadata to MinIO for future skip-precompute checks."""
+        try:
+            payload = json.dumps(metadata).encode('utf-8')
+            return storage.upload_data(
+                self._get_minio_metadata_path(),
+                payload,
+                content_type='application/json',
+            )
+        except Exception as e:
+            logger.warning(f"Failed to upload cache metadata to MinIO: {e}")
+            return False
     
     def get_cached_in_minio(self) -> set:
         """
@@ -691,11 +830,7 @@ def _check_and_invalidate_stale_cache(mode: str, d_img: int, d_txt: int, cache_d
     """
     metadata_path = os.path.join(cache_dir, "_cache_metadata.json")
     
-    current_meta = {
-        'mode': mode,
-        'd_img': d_img,
-        'd_txt': d_txt,
-    }
+    current_meta = build_embedding_cache_metadata(mode, d_img, d_txt)
     
     if os.path.exists(metadata_path):
         try:
@@ -726,10 +861,70 @@ def _check_and_invalidate_stale_cache(mode: str, d_img: int, d_txt: int, cache_d
     
     # Save/update metadata
     os.makedirs(cache_dir, exist_ok=True)
-    with open(metadata_path, 'w') as f:
+    with open(metadata_path, 'w', encoding='utf-8') as f:
         json.dump(current_meta, f)
-    
+
     return False
+
+
+def prepare_embedding_cache(
+    sample_ids: List[str],
+    mode: str,
+    d_img: int,
+    d_txt: int,
+    cache_dir: str,
+    use_minio_cache: bool = True,
+) -> Dict[str, Any]:
+    """
+    Prepare local embedding cache without computing new embeddings.
+
+    This syncs cached `.pt` files from MinIO to local disk when available and
+    reports the remaining sample IDs that still require encoder work.
+    """
+    os.makedirs(cache_dir, exist_ok=True)
+
+    current_meta = build_embedding_cache_metadata(mode, d_img, d_txt)
+    cache_invalidated = _check_and_invalidate_stale_cache(mode, d_img, d_txt, cache_dir)
+
+    cache_manager = EmbeddingCacheManager(mode, cache_dir) if use_minio_cache else None
+
+    if cache_manager:
+        minio_meta = cache_manager.get_minio_metadata()
+        if minio_meta and (
+            minio_meta.get('d_img') != d_img or
+            minio_meta.get('d_txt') != d_txt
+        ):
+            print("  ⚠️ MinIO embedding cache metadata mismatch detected. Invalidating remote cache...")
+            print(f"     Cached: d_img={minio_meta.get('d_img')}, d_txt={minio_meta.get('d_txt')}")
+            print(f"     Current: d_img={d_img}, d_txt={d_txt}")
+            cache_manager.invalidate_cache()
+            cache_invalidated = False
+
+        cache_manager.save_local_metadata(current_meta)
+
+        if cache_invalidated:
+            print(f"  🗑️  Local cache invalidated for mode={mode}; clearing matching MinIO cache...")
+            cache_manager.invalidate_cache()
+
+        missing_sample_ids = cache_manager.sync_before_compute(sample_ids)
+
+        # Backfill metadata into MinIO when legacy caches exist without it.
+        if not cache_manager.get_minio_metadata():
+            cache_manager.upload_metadata(current_meta)
+    else:
+        existing = set(
+            f.replace('.pt', '')
+            for f in os.listdir(cache_dir)
+            if f.endswith('.pt')
+        )
+        missing_sample_ids = [sample_id for sample_id in sample_ids if sample_id not in existing]
+
+    return {
+        'cache_dir': cache_dir,
+        'cache_manager': cache_manager,
+        'missing_sample_ids': missing_sample_ids,
+        'current_meta': current_meta,
+    }
 
 
 def precompute_embeddings(
@@ -751,8 +946,7 @@ def precompute_embeddings(
         3. Compute những cái chưa có
         4. Upload embeddings mới lên MinIO
     
-    Uses Spark if available and enabled for parallel processing.
-    Falls back to sequential processing otherwise.
+    Spark is required for distributed embedding computation.
     
     Returns cache directory path.
     """
@@ -763,45 +957,35 @@ def precompute_embeddings(
     print(f"  MinIO cache: {'enabled' if use_minio_cache else 'disabled'}")
     
     os.makedirs(cache_dir, exist_ok=True)
-    
-    # Check and invalidate stale cache (e.g., if d_img changed from 512 to 2048)
-    cache_invalidated = _check_and_invalidate_stale_cache(mode, d_img, d_txt, cache_dir)
-    
-    # Also invalidate MinIO cache if local was invalidated
-    if cache_invalidated and use_minio_cache:
-        print(f"  🗑️  Invalidating MinIO cache for mode={mode}...")
-        cache_manager_tmp = EmbeddingCacheManager(mode, cache_dir)
-        cache_manager_tmp.invalidate_cache()
-    
-    # Initialize cache manager for hybrid approach
-    cache_manager = EmbeddingCacheManager(mode, cache_dir) if use_minio_cache else None
-    
-    # Get all needed sample_ids
+
     needed_sample_ids = [s['sample_id'] for s in samples]
-    
-    # =========================================================================
-    # STEP 1: Sync from MinIO (download existing embeddings)
-    # =========================================================================
-    if cache_manager:
-        to_compute_ids = cache_manager.sync_before_compute(needed_sample_ids)
-        to_compute = [s for s in samples if s['sample_id'] in to_compute_ids]
-    else:
-        # Check existing local cache only
-        existing = set(f.replace('.pt', '') for f in os.listdir(cache_dir) if f.endswith('.pt'))
-        to_compute = [s for s in samples if s['sample_id'] not in existing]
+    cache_state = prepare_embedding_cache(
+        sample_ids=needed_sample_ids,
+        mode=mode,
+        d_img=d_img,
+        d_txt=d_txt,
+        cache_dir=cache_dir,
+        use_minio_cache=use_minio_cache,
+    )
+    cache_manager = cache_state['cache_manager']
+    current_meta = cache_state['current_meta']
+    to_compute_ids = set(cache_state['missing_sample_ids'])
+    to_compute = [s for s in samples if s['sample_id'] in to_compute_ids]
     
     if len(to_compute) == 0:
         print(f"  ✅ All {len(samples)} samples already cached!")
+        if cache_manager:
+            cache_manager.upload_metadata(current_meta)
         return cache_dir
     
     print(f"  To compute: {len(to_compute)}")
     
-    # =========================================================================
-    # Try Spark for parallel embedding computation (>=100 samples)
-    # =========================================================================
+    # Spark performs the expensive frozen-encoder stage for training.
     use_spark = os.environ.get('USE_SPARK', 'true').lower() == 'true'
-    
-    if use_spark and len(to_compute) >= 100:
+    if not use_spark:
+        raise RuntimeError("Spark is required for training embedding precompute")
+
+    if use_spark:
         try:
             print(f"  💡 Using Spark for parallel embedding computation")
             from common.spark import SparkBatchProcessor
@@ -832,123 +1016,96 @@ def precompute_embeddings(
             elapsed = time.time() - start_time
             print(f"  ✅ Spark computed {result['success']} embeddings in {elapsed:.1f}s")
             print(f"     Speed: {result['success']/elapsed:.1f} samples/sec")
+
+            if result['failed']:
+                raise RuntimeError(
+                    f"Spark failed to compute {result['failed']} of {len(sample_ids)} embeddings"
+                )
+
+            missing_after_compute = [
+                sample_id
+                for sample_id in sample_ids
+                if not os.path.exists(os.path.join(cache_dir, f"{sample_id}.pt"))
+            ]
+            if missing_after_compute:
+                raise RuntimeError(
+                    f"Spark reported success but {len(missing_after_compute)} embedding files are missing"
+                )
             
             # Upload newly computed embeddings to MinIO
             if cache_manager:
                 computed_ids = [s['sample_id'] for s in to_compute]
                 cache_manager.sync_after_compute(computed_ids)
+                cache_manager.upload_metadata(current_meta)
             
             return cache_dir
             
         except Exception as e:
-            logger.warning(f"  ⚠️ Spark failed: {e}")
-            print(f"  ⚠️ Falling back to sequential processing")
+            raise RuntimeError(f"Spark embedding precompute failed: {e}") from e
     
-    # =========================================================================
-    # Sequential processing (fallback or small batches)
-    # =========================================================================
-    print(f"  Using sequential processing")
-    
-    start_time = time.time()
-    
-    for i, s in enumerate(to_compute):
-        sample_id = s['sample_id']
-        cache_path = os.path.join(cache_dir, f"{sample_id}.pt")
-        
-        # === Load & encode frames ===
-        frames = []
-        for j in range(NUM_FRAMES):
-            path = f"samples/{sample_id}/frame_{j:02d}.jpg"
-            try:
-                data = storage.download_data(path, silent=True)
-                if data:
-                    img = Image.open(BytesIO(data)).convert('RGB')
-                    frames.append(img)
-            except:
-                pass
-        
-        # Pad with black images
-        while len(frames) < NUM_FRAMES:
-            frames.append(Image.new('RGB', (224, 224), (0, 0, 0)))
-        
-        with torch.no_grad():
-            img_embs = img_encoder.get_embeddings(frames).cpu()  # (16, d_img)
-        
-        # Clear frames from memory
-        del frames
-        
-        # === Load & encode chunks ===
-        chunks = []
+
+
+def _load_sample_modalities(sample_id: str) -> tuple:
+    """Load raw modalities for a sample from object storage."""
+    frames = []
+    for j in range(NUM_FRAMES):
+        path = f"samples/{sample_id}/frame_{j:02d}.jpg"
         try:
-            path = f"samples/{sample_id}/transcript.json"
             data = storage.download_data(path, silent=True)
             if data:
-                chunk_data = json.loads(data.decode('utf-8'))
-                chunks = chunk_data.get('chunks', [])
-        except:
+                img = Image.open(BytesIO(data)).convert('RGB')
+                frames.append(img)
+        except Exception:
             pass
-        
-        # Pad with empty strings
-        while len(chunks) < NUM_CHUNKS:
-            chunks.append("")
-        chunks = chunks[:NUM_CHUNKS]
-        
-        with torch.no_grad():
-            txt_embs = txt_encoder.get_embeddings(chunks).cpu()  # (5, d_txt)
-        
-        # Save to disk immediately (don't keep in memory!)
-        torch.save({
-            'img_embs': img_embs,
-            'txt_embs': txt_embs
-        }, cache_path)
-        
-        # Clear from memory
-        del img_embs, txt_embs
-        
-        # Progress
-        if (i + 1) % 50 == 0 or i == len(to_compute) - 1:
-            elapsed = time.time() - start_time
-            eta = elapsed / (i + 1) * (len(to_compute) - i - 1)
-            print(f"  [{i+1}/{len(to_compute)}] Elapsed: {elapsed:.1f}s, ETA: {eta:.1f}s")
-    
-    total_time = time.time() - start_time
-    print(f"  ✅ Pre-computed {len(to_compute)} samples in {total_time:.1f}s")
-    
-    # =========================================================================
-    # STEP 3: Upload newly computed embeddings to MinIO
-    # =========================================================================
-    if cache_manager:
-        computed_ids = [s['sample_id'] for s in to_compute]
-        cache_manager.sync_after_compute(computed_ids)
-    
-    return cache_dir
+
+    while len(frames) < NUM_FRAMES:
+        frames.append(Image.new('RGB', (224, 224), (0, 0, 0)))
+
+    chunks = []
+    try:
+        path = f"samples/{sample_id}/transcript.json"
+        data = storage.download_data(path, silent=True)
+        if data:
+            chunk_data = json.loads(data.decode('utf-8'))
+            chunks = chunk_data.get('chunks', [])
+    except Exception:
+        pass
+
+    while len(chunks) < NUM_CHUNKS:
+        chunks.append("")
+    chunks = chunks[:NUM_CHUNKS]
+
+    return frames, chunks
 
 
 # ============================================================================
-# MODEL WITH ATTENTION POOLING + ATTENTION FUSION
+# MODEL WITH ATTENTION POOLING# ============================================================================
+# MODEL WITH ATTENTION POOLING + FUSION/BASELINE HEAD
 # ============================================================================
 class VideoClassifierWithAttnPool(nn.Module):
     """
-    Video classifier with attention pooling and gated fusion.
+    Video classifier with attention pooling and a pluggable fusion/baseline head.
     
     Architecture:
         Image: [16, d_img] → AttnPool → [d_img]
         Text:  [5, d_txt]  → AttnPool → [d_txt]
-        Fusion: GatedFusion(img_emb, txt_emb) → logits
+        Head:  Gated/Attention/Average/ImageOnly/TextOnly → logits
         
     Note: Encoding is done BEFORE training (pre-computed embeddings).
-    This model only handles pooling and fusion (trainable parts).
+    This model only handles pooling and classification heads (trainable parts).
     """
     
     def __init__(self, d_img: int, d_txt: int, 
                  d_fused: int = 256, dropout: float = 0.3, 
                  num_heads: int = 4, num_layers: int = 1,
-                 use_multihead_pool: bool = False):
+                 use_multihead_pool: bool = False,
+                 fusion_type: str = 'gated'):
         super().__init__()
         
         self.d_img = d_img
         self.d_txt = d_txt
         self.use_multihead_pool = use_multihead_pool
+        self.fusion_type = normalize_fusion_type(fusion_type)
         
         # Attention pooling layers (TRAINABLE)
         # Use MultiHead for high-dimensional embeddings (balanced mode)
@@ -965,14 +1122,42 @@ class VideoClassifierWithAttnPool(nn.Module):
             self.txt_attn_pool = AttentionPooling(d_txt)
             logger.info("Using simple AttentionPooling")
         
-        # Gated Fusion classifier (TRAINABLE)
-        self.fusion = GatedFusionClassifier(
-            d_img=d_img,
-            d_txt=d_txt,
-            d_fused=d_fused,
-            num_classes=NUM_CLASSES,
-            dropout=dropout
-        )
+        # Pluggable trainable classifier head. Baselines keep the same forward
+        # signature so the training/evaluation code remains shared.
+        if self.fusion_type == 'gated':
+            self.fusion = GatedFusionClassifier(
+                d_img=d_img,
+                d_txt=d_txt,
+                d_fused=d_fused,
+                num_classes=NUM_CLASSES,
+                dropout=dropout
+            )
+        elif self.fusion_type == 'image_only':
+            self.fusion = ImageOnlyClassifier(
+                d_img=d_img,
+                d_txt=d_txt,
+                d_fused=d_fused,
+                num_classes=NUM_CLASSES,
+                dropout=dropout
+            )
+        elif self.fusion_type == 'text_only':
+            self.fusion = TextOnlyClassifier(
+                d_img=d_img,
+                d_txt=d_txt,
+                d_fused=d_fused,
+                num_classes=NUM_CLASSES,
+                dropout=dropout
+            )
+        elif self.fusion_type == 'average':
+            self.fusion = AverageFusionClassifier(
+                d_img=d_img,
+                d_txt=d_txt,
+                d_fused=d_fused,
+                num_classes=NUM_CLASSES,
+                dropout=dropout
+            )
+        else:
+            raise ValueError(f"Unsupported fusion_type={self.fusion_type}")
     
     def _find_valid_heads(self, dim: int, max_heads: int = 8) -> int:
         """Find largest valid num_heads that divides dim evenly."""
@@ -996,7 +1181,7 @@ class VideoClassifierWithAttnPool(nn.Module):
         img_pooled = self.img_attn_pool(img_embs)  # (batch, d_img)
         txt_pooled = self.txt_attn_pool(txt_embs)  # (batch, d_txt)
         
-        # Gated Fusion
+        # Fusion/baseline head. Baseline heads ignore the unused modality.
         logits, _ = self.fusion(img_pooled, txt_pooled)
         return logits
 
@@ -1243,7 +1428,8 @@ def compute_gate_weights_analysis(model, loader, device) -> Dict:
 
 
 def save_model(model, mode: str, metrics: Metrics, epoch: int, total_epochs: int,
-               training_config: Dict, all_epoch_metrics: List[tuple]) -> int:
+               training_config: Dict, all_epoch_metrics: List[tuple],
+               fusion_type: str = 'gated') -> int:
     """Save model to MinIO and register with detailed metrics.
     
     Args:
@@ -1258,11 +1444,15 @@ def save_model(model, mode: str, metrics: Metrics, epoch: int, total_epochs: int
     Returns:
         model_id: The registered model ID
     """
+    fusion_type = normalize_fusion_type(fusion_type)
+    model_type = FUSION_TYPE_TO_MODEL_TYPE[fusion_type]
+    version_prefix = FUSION_TYPE_TO_VERSION_PREFIX[fusion_type]
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    version = f"v_gated_{ts}"
+    version = f"v_{version_prefix}_{ts}"
     
-    # Save only trainable parts (attention pools + fusion)
+    # Save only trainable parts (attention pools + fusion/baseline head)
     state_dict = {
+        'fusion_type': fusion_type,
         'img_attn_pool': model.img_attn_pool.state_dict(),
         'txt_attn_pool': model.txt_attn_pool.state_dict(),
         'fusion': model.fusion.state_dict(),
@@ -1270,13 +1460,13 @@ def save_model(model, mode: str, metrics: Metrics, epoch: int, total_epochs: int
     
     with tempfile.NamedTemporaryFile(suffix='.pt', delete=False) as f:
         torch.save(state_dict, f.name)
-        path = f"models/{mode}/fusion_gated_{version}.pt"
+        path = f"models/{mode}/{model_type}_{version}.pt"
         storage.upload_file(path, f.name)
         os.unlink(f.name)
     
     # Register model and get model_id
     model_id = db.register_model(
-        mode, 'fusion_gated', version, path, metrics.to_dict(), True,
+        mode, model_type, version, path, metrics.to_dict(), True,
         training_config=training_config,
         best_epoch=epoch,
         total_epochs=total_epochs,
@@ -1327,6 +1517,7 @@ def save_model(model, mode: str, metrics: Metrics, epoch: int, total_epochs: int
 # ============================================================================
 def train_with_advanced_fusion(
     mode: str = 'ultra_light',
+    fusion_type: str = 'gated',
     num_epochs: int = 30,
     batch_size: int = 16,
     learning_rate: float = 1e-4,
@@ -1336,24 +1527,29 @@ def train_with_advanced_fusion(
     d_fused: int = 256,
     num_heads: int = 4,
     num_layers: int = 1,
-    use_pregenerated_samples: bool = True,
     label_smoothing: float = None,  # Mode-specific default
     weight_decay: float = None,      # Mode-specific default
+    distributed_backend: str = 'spark',
+    skip_precompute_if_cached: bool = False,
     **kwargs
 ):
     """
-    Train video classifier with AttentionPooling + GatedFusion.
+    Train video classifier with AttentionPooling + a selected fusion/baseline head.
     
     Architecture:
         - Encoders: FROZEN
         - AttentionPooling: TRAINABLE (learns to weight frames/chunks)
-        - GatedFusion: TRAINABLE (gated multimodal fusion)
+        - Fusion/baseline head: TRAINABLE
         
     Mode-specific optimizations:
         - balanced: Higher d_fused (512), more regularization (dropout=0.4, label_smoothing=0.15)
         - ultra_light: Lower d_fused (256), moderate regularization
     """
+    fusion_type = normalize_fusion_type(fusion_type)
     device = device or ('cuda' if torch.cuda.is_available() else 'cpu')
+    distributed_backend = (distributed_backend or 'spark').strip().lower()
+    if distributed_backend != 'spark':
+        raise ValueError("Spark is the only supported training backend")
     
     cfg = config.models.get(mode, {})
     d_img = cfg.get('image_embedding_dim', 1280)
@@ -1383,6 +1579,8 @@ def train_with_advanced_fusion(
     
     print_config({
         'Mode': mode,
+        'Fusion Type': fusion_type,
+        'Model Type': FUSION_TYPE_TO_MODEL_TYPE[fusion_type],
         'Device': device,
         'Epochs': num_epochs,
         'Batch Size': batch_size,
@@ -1396,109 +1594,39 @@ def train_with_advanced_fusion(
         'Attn Layers': num_layers,
         'Image Dim': d_img,
         'Text Dim': d_txt,
+        'Distributed Backend': distributed_backend,
+        'Skip Precompute If Cached': skip_precompute_if_cached,
     })
     
     # Load data
     print_header("LOADING DATA")
     
-    if not use_pregenerated_samples:
-        raise ValueError("Only pre-generated samples supported")
-    
-    train_samples = db.get_training_samples_v2(split='train')
-    val_samples = db.get_training_samples_v2(split='val')
+    train_samples = db.get_samples(split='train')
+    val_samples = db.get_samples(split='val')
     
     print(f"  Train: {len(train_samples)} samples")
     print(f"  Val:   {len(val_samples)} samples")
     print_class_distribution(train_samples, "Train")
     print_class_distribution(val_samples, "Val")
     
-    if len(train_samples) < 10:
-        raise ValueError(f"Not enough training samples: {len(train_samples)}")
+    # if len(train_samples) < 10:
+    #     raise ValueError(f"Not enough training samples: {len(train_samples)}")
     
-    # Initialize encoders (for pre-computing embeddings)
-    print_header("INITIALIZING ENCODERS")
-    
-    img_encoder = get_image_encoder(mode, num_classes=None, config=cfg)
-    txt_encoder = get_text_encoder(mode, num_classes=None, config=cfg)
-    
-    img_encoder.eval()
-    txt_encoder.eval()
-    
-    print(f"  Image: {cfg.get('image_encoder', 'efficientnet-b0')} ({d_img}d)")
-    print(f"  Text:  {cfg.get('text_encoder', 'phobert')} ({d_txt}d)")
-    
-    # =========================================================================
-    # PRE-COMPUTE EMBEDDINGS (saves to disk, memory efficient)
-    # =========================================================================
-    all_samples = train_samples + val_samples
     cache_dir = f"{CACHE_DIR}/{mode}"
-    precompute_embeddings(all_samples, mode, img_encoder, txt_encoder, d_img, d_txt, cache_dir)
-    
-    # Free encoder memory immediately
-    del img_encoder
-    del txt_encoder
-    import gc
-    gc.collect()
-    torch.cuda.empty_cache() if torch.cuda.is_available() else None
-    print("  ✅ Encoders freed from memory")
-    
-    # Create dataloaders (loads from disk on-demand)
-    print_header("CREATING DATALOADERS")
-    train_ds = PrecomputedDataset(cache_dir, train_samples, d_img, d_txt)
-    val_ds = PrecomputedDataset(cache_dir, val_samples, d_img, d_txt)
-    train_loader = DataLoader(train_ds, batch_size, shuffle=True, num_workers=0, collate_fn=collate_fn)
-    val_loader = DataLoader(val_ds, batch_size, shuffle=False, num_workers=0, collate_fn=collate_fn)
-    print(f"  Train batches: {len(train_loader)}")
-    print(f"  Val batches:   {len(val_loader)}")
-    
-    # Create model (only pooling + fusion, no encoders)
-    print_header("CREATING MODEL")
-    
-    # Use MultiHead pooling for balanced mode (higher dimensions benefit more)
     use_multihead_pool = (mode == 'balanced')
-    
-    model = VideoClassifierWithAttnPool(
-        d_img=d_img,
-        d_txt=d_txt,
-        d_fused=d_fused,
-        dropout=dropout,
-        num_heads=num_heads,
-        num_layers=num_layers,
-        use_multihead_pool=use_multihead_pool
-    ).to(device)
-    
-    # Count trainable params
-    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"  Trainable params: {trainable:,} (~{trainable/1e6:.2f}M)")
-    print(f"  Components: AttnPool(img) + AttnPool(txt) + GatedFusion")
-    
-    # Optimizer with mode-specific weight decay
-    optimizer = optim.AdamW(
-        filter(lambda p: p.requires_grad, model.parameters()),
-        lr=learning_rate,
-        weight_decay=weight_decay
-    )
-    scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=5, T_mult=2)
-    
-    # Training loop
-    print_header("TRAINING")
-    print(f"  Label smoothing: {label_smoothing}")
-    print(f"  Weight decay: {weight_decay}")
-    print(f"  Multihead pooling: {use_multihead_pool}")
-    
-    # Mixup for balanced mode (better regularization)
     use_mixup = (mode == 'balanced')
     mixup_alpha = 0.4 if mode == 'balanced' else 0.0
-    print(f"  Mixup augmentation: {use_mixup} (alpha={mixup_alpha})")
-    
-    best_acc, best_metrics, patience_count = 0.0, None, 0
+    best_metrics = None
     best_epoch = 0
-    all_epoch_metrics = []  # Store (epoch, train_metrics, val_metrics) for each epoch
+    best_state_dict = None
+    all_epoch_metrics = []
+    trained_epochs_completed = 0
     start_time = time.time()
     
     # Training configuration dict
     training_config = {
         'mode': mode,
+        'distributed_backend': distributed_backend,
         'num_epochs': num_epochs,
         'batch_size': batch_size,
         'learning_rate': learning_rate,
@@ -1511,83 +1639,156 @@ def train_with_advanced_fusion(
         'num_layers': num_layers,
         'd_img': d_img,
         'd_txt': d_txt,
+        'fusion_type': fusion_type,
+        'model_type': FUSION_TYPE_TO_MODEL_TYPE[fusion_type],
         'use_multihead_pool': use_multihead_pool,
         'use_mixup': use_mixup,
         'mixup_alpha': mixup_alpha,
+        'skip_precompute_if_cached': skip_precompute_if_cached,
     }
-    
+
+    print_header("SPARK DISTRIBUTED TRAINING")
+    print_header("INITIALIZING SPARK TRAINING DATA")
+
+    print(f"  Image: {cfg.get('image_encoder', 'efficientnet-b0')} ({d_img}d)")
+    print(f"  Text:  {cfg.get('text_encoder', 'phobert')} ({d_txt}d)")
+
+    all_samples = train_samples + val_samples
+    precompute_embeddings(all_samples, mode, None, None, d_img, d_txt, cache_dir)
+
+    print_header("CREATING DATALOADERS")
+    train_ds = PrecomputedDataset(cache_dir, train_samples, d_img, d_txt)
+    val_ds = PrecomputedDataset(cache_dir, val_samples, d_img, d_txt)
+    train_loader = DataLoader(train_ds, batch_size, shuffle=True, num_workers=0, collate_fn=collate_fn)
+    val_loader = DataLoader(val_ds, batch_size, shuffle=False, num_workers=0, collate_fn=collate_fn)
+    print(f"  Train batches: {len(train_loader)}")
+    print(f"  Val batches:   {len(val_loader)}")
+
+    print_header("CREATING MODEL")
+    model = VideoClassifierWithAttnPool(
+        d_img=d_img,
+        d_txt=d_txt,
+        d_fused=d_fused,
+        dropout=dropout,
+        num_heads=num_heads,
+        num_layers=num_layers,
+        use_multihead_pool=use_multihead_pool,
+        fusion_type=fusion_type
+    ).to(device)
+
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"  Trainable params: {trainable:,} (~{trainable/1e6:.2f}M)")
+    print(f"  Components: AttnPool(img) + AttnPool(txt) + {fusion_type}")
+
+    optimizer = optim.AdamW(
+        filter(lambda p: p.requires_grad, model.parameters()),
+        lr=learning_rate,
+        weight_decay=weight_decay
+    )
+    scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=5, T_mult=2)
+
+    print_header("TRAINING")
+    print(f"  Label smoothing: {label_smoothing}")
+    print(f"  Weight decay: {weight_decay}")
+    print(f"  Multihead pooling: {use_multihead_pool}")
+    print(f"  Mixup augmentation: {use_mixup} (alpha={mixup_alpha})")
+
+    best_acc = 0.0
+    patience_count = 0
+
     for epoch in range(1, num_epochs + 1):
         print(f"\n{'─'*70}\n EPOCH {epoch}/{num_epochs}\n{'─'*70}")
         epoch_start = time.time()
-        
-        train_m = run_epoch(model, train_loader, optimizer, device, training=True, 
-                           label_smoothing=label_smoothing,
-                           use_mixup=use_mixup, mixup_alpha=mixup_alpha)
-        val_m = run_epoch(model, val_loader, None, device, training=False,
-                         label_smoothing=label_smoothing,
-                         use_mixup=False)  # Never use mixup for validation
-        
-        # Store metrics for this epoch
+
+        train_m = run_epoch(
+            model,
+            train_loader,
+            optimizer,
+            device,
+            training=True,
+            label_smoothing=label_smoothing,
+            use_mixup=use_mixup,
+            mixup_alpha=mixup_alpha,
+        )
+        val_m = run_epoch(
+            model,
+            val_loader,
+            None,
+            device,
+            training=False,
+            label_smoothing=label_smoothing,
+            use_mixup=False,
+        )
+
         all_epoch_metrics.append((epoch, train_m, val_m))
-        
+
         scheduler.step()
         epoch_time = time.time() - epoch_start
-        
+
         print_metrics_table(train_m, val_m)
         print_per_class(val_m)
-        
+
         if val_m.accuracy > best_acc:
             best_acc, best_metrics, patience_count = val_m.accuracy, val_m, 0
             best_epoch = epoch
+            best_state_dict = copy.deepcopy(model.state_dict())
             print(f"\n  ✅ NEW BEST: {best_acc:.3f} | Time: {epoch_time:.1f}s")
         else:
             patience_count += 1
             print(f"\n  ⏳ No improvement ({patience_count}/{early_stopping}) | Time: {epoch_time:.1f}s")
-        
+
         if patience_count >= early_stopping:
             print(f"\n  🛑 EARLY STOPPING at epoch {epoch}")
             break
-    
-    # Save training time
+
+    trained_epochs_completed = epoch
     training_config['training_time_seconds'] = time.time() - start_time
-    
+
+    if best_state_dict is None or best_metrics is None:
+        raise RuntimeError("Training finished without a valid validation checkpoint")
+
+    model.load_state_dict(best_state_dict)
+    best_acc = best_metrics.accuracy
+
     # Save model with all metrics
-    model_id = save_model(model, mode, best_metrics, best_epoch, epoch, training_config, all_epoch_metrics)
-    
+    model_id = save_model(
+        model,
+        mode,
+        best_metrics,
+        best_epoch,
+        trained_epochs_completed,
+        training_config,
+        all_epoch_metrics,
+        fusion_type=fusion_type,
+    )
+
     # =========================================================================
     # SAVE SAMPLE PREDICTIONS FOR ERROR ANALYSIS
     # =========================================================================
     if model_id:
         print_header("SAVING SAMPLE PREDICTIONS")
-        
-        # Collect predictions for validation set
+
         print("  Collecting validation set predictions...")
         val_predictions = collect_sample_predictions(model, val_loader, device)
         for pred in val_predictions:
             pred['split'] = 'val'
         print(f"  ✅ Val predictions: {len(val_predictions)}")
-        
-        # Collect predictions for training set
+
         print("  Collecting training set predictions...")
         train_predictions = collect_sample_predictions(model, train_loader, device)
         for pred in train_predictions:
             pred['split'] = 'train'
         print(f"  ✅ Train predictions: {len(train_predictions)}")
-        
-        # Save to database
+
         all_predictions = val_predictions + train_predictions
         print(f"  Saving {len(all_predictions)} predictions to database...")
         db.save_sample_predictions_batch(model_id, all_predictions)
         print(f"  ✅ Sample predictions saved for model_id={model_id}")
-        
-        # =====================================================================
-        # COMPUTE AND SAVE GATE WEIGHTS ANALYSIS
-        # =====================================================================
+
         print_header("COMPUTING GATE WEIGHTS ANALYSIS")
-        
         print("  Computing gate weights on validation set...")
         gate_weights_val = compute_gate_weights_analysis(model, val_loader, device)
-        
+
         if gate_weights_val:
             print("  Per-class gate weights (validation):")
             for label, stats in gate_weights_val['per_class'].items():
@@ -1595,85 +1796,49 @@ def train_with_advanced_fusion(
                     print(f"    {label:<12}: img={stats['img_weight']:.2%}, txt={stats['txt_weight']:.2%} ({stats['dominant_modality']})")
             
             print(f"\n  Overall: img={gate_weights_val['overall']['img_weight']:.2%}, txt={gate_weights_val['overall']['txt_weight']:.2%}")
-            
-            # Store gate weights in model_registry (update metrics JSON)
             db.save_gate_weights(model_id, gate_weights_val, split='val')
             print(f"  ✅ Gate weights saved for model_id={model_id}")
         else:
             print("  ⚠️ Gate weights analysis not available (model may not use gated fusion)")
-    
-    # Final summary
+
     print_header("TRAINING COMPLETE")
     print(f"  Best Accuracy: {best_acc:.3f}")
     print(f"  Best F1:       {best_metrics.f1:.3f}")
     print(f"  Total Time:    {(time.time() - start_time)/60:.1f} minutes")
     print_confusion_matrix(best_metrics.confusion_matrix)
-    
-    # =========================================================================
-    # EVALUATE ON TEST SET
-    # =========================================================================
+
     print_header("EVALUATING ON TEST SET")
-    
-    test_samples = db.get_training_samples_v2(split='test')
-    
+
+    test_samples = db.get_samples(split='test')
+
     if len(test_samples) == 0:
         print("  ⚠️ No test samples found. Skipping test evaluation.")
     else:
         print(f"  Test samples: {len(test_samples)}")
         print_class_distribution(test_samples, "Test")
-        
-        # Pre-compute test embeddings if not cached
-        # (reuse encoders if still in memory, otherwise skip - they should be cached)
+
         test_cache_needed = [s for s in test_samples if not os.path.exists(os.path.join(cache_dir, f"{s['sample_id']}.pt"))]
-        
         if test_cache_needed:
-            print(f"  ⚠️ {len(test_cache_needed)} test samples not cached. Loading encoders...")
-            img_encoder = get_image_encoder(mode, num_classes=None, config=cfg)
-            txt_encoder = get_text_encoder(mode, num_classes=None, config=cfg)
-            img_encoder.eval()
-            txt_encoder.eval()
-            precompute_embeddings(test_cache_needed, mode, img_encoder, txt_encoder, d_img, d_txt, cache_dir)
-            del img_encoder, txt_encoder
-            gc.collect()
-        
-        # Create test dataloader
+            print(f"  ⚠️ {len(test_cache_needed)} test samples not cached. Using Spark...")
+            precompute_embeddings(test_cache_needed, mode, None, None, d_img, d_txt, cache_dir)
+
         test_ds = PrecomputedDataset(cache_dir, test_samples, d_img, d_txt)
         test_loader = DataLoader(test_ds, batch_size, shuffle=False, num_workers=0, collate_fn=collate_fn)
-        
-        # Evaluate (no mixup for testing)
-        test_m = run_epoch(model, test_loader, None, device, training=False,
-                          label_smoothing=label_smoothing, use_mixup=False)
-        
+        test_m = run_epoch(
+            model,
+            test_loader,
+            None,
+            device,
+            training=False,
+            label_smoothing=label_smoothing,
+            use_mixup=False,
+        )
         print_header("TEST RESULTS")
-        print(f"\n┌{'─'*50}┐")
-        print(f"│ {'Metric':<20} │ {'Test':>25} │")
-        print(f"├{'─'*50}┤")
-        print(f"│ {'Loss':<20} │ {test_m.loss:>25.4f} │")
-        print(f"│ {'Accuracy':<20} │ {test_m.accuracy:>25.3f} │")
-        print(f"│ {'Precision':<20} │ {test_m.precision:>25.3f} │")
-        print(f"│ {'Recall':<20} │ {test_m.recall:>25.3f} │")
-        print(f"│ {'F1 Score':<20} │ {test_m.f1:>25.3f} │")
-        print(f"└{'─'*50}┘")
-        
-        print(f"\n  Test Per-Class:")
-        print(f"  ┌{'─'*50}┐")
-        print(f"  │ {'Class':<12} │ {'Prec':>8} │ {'Recall':>8} │ {'F1':>8} │")
-        print(f"  ├{'─'*50}┤")
-        for label, m in test_m.per_class.items():
-            print(f"  │ {label:<12} │ {m['precision']:>8.3f} │ {m['recall']:>8.3f} │ {m['f1']:>8.3f} │")
-        print(f"  └{'─'*50}┘")
-        
+        print_metrics_table(best_metrics, test_m)
+        print_per_class(test_m)
         print_confusion_matrix(test_m.confusion_matrix)
-        
-        # Compare with validation
-        print_header("VALIDATION vs TEST COMPARISON")
-        val_test_gap = best_metrics.accuracy - test_m.accuracy
-        print(f"  Val Accuracy:  {best_metrics.accuracy:.3f}")
-        print(f"  Test Accuracy: {test_m.accuracy:.3f}")
-        print(f"  Gap:           {val_test_gap:+.3f} {'⚠️ OVERFIT' if val_test_gap > 0.05 else '✅ OK'}")
-        print(f"")
-        print(f"  Val F1:  {best_metrics.f1:.3f}")
-        print(f"  Test F1: {test_m.f1:.3f}")
+
+    return model_id
 
 
 if __name__ == '__main__':
@@ -1688,10 +1853,28 @@ if __name__ == '__main__':
     p.add_argument('--d-fused', type=int, default=256)
     p.add_argument('--num-heads', type=int, default=4)
     p.add_argument('--num-layers', type=int, default=1)
+    p.add_argument(
+        '--fusion-type',
+        default='gated',
+        choices=sorted(SUPPORTED_FUSION_TYPES),
+        help='Head to train: gated, image_only, text_only, or average',
+    )
+    p.add_argument(
+        '--distributed-backend',
+        default='spark',
+        choices=['spark'],
+        help='Spark is the required training data backend',
+    )
+    p.add_argument(
+        '--skip-precompute-if-cached',
+        action='store_true',
+        help='Skip embedding precompute when the cache is already complete',
+    )
     args = p.parse_args()
     
     train_with_advanced_fusion(
         mode=args.mode,
+        fusion_type=args.fusion_type,
         num_epochs=args.epochs,
         batch_size=args.batch_size,
         learning_rate=args.lr,
@@ -1700,6 +1883,6 @@ if __name__ == '__main__':
         d_fused=args.d_fused,
         num_heads=args.num_heads,
         num_layers=args.num_layers,
-        use_pregenerated_samples=True,
+        distributed_backend=args.distributed_backend,
+        skip_precompute_if_cached=args.skip_precompute_if_cached,
     )
-

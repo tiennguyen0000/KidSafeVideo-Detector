@@ -75,11 +75,11 @@
     margin-bottom: var(--space-1);
 }
 
-.pipeline-detail.local {
+.pipeline-detail.ultra-light {
     border-left-color: var(--safe);
 }
 
-.pipeline-detail.colab {
+.pipeline-detail.balanced {
     border-left-color: var(--accent-solid);
 }
 

@@ -4,7 +4,7 @@
 CREATE TABLE IF NOT EXISTS sample_predictions (
     id SERIAL PRIMARY KEY,
     model_id INTEGER REFERENCES model_registry(id) ON DELETE CASCADE,
-    sample_id TEXT NOT NULL,  -- References training_samples_v2.sample_id
+    sample_id TEXT NOT NULL,  -- References samples.sample_id
     true_label TEXT NOT NULL,
     predicted_label TEXT NOT NULL,
     confidence FLOAT,

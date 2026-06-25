@@ -38,8 +38,6 @@ class StorageClient:
             secure=False
         )
         
-        self._ensure_bucket_exists()
-    
     def _ensure_bucket_exists(self):
         """Ensure the bucket exists, create if not."""
         try:
@@ -52,6 +50,7 @@ class StorageClient:
     def upload_file(self, object_key: str, file_path: str, content_type: str = None) -> bool:
         """Upload a file to MinIO."""
         try:
+            self._ensure_bucket_exists()
             self.client.fput_object(
                 self.bucket,
                 object_key,
@@ -67,6 +66,7 @@ class StorageClient:
     def upload_data(self, object_key: str, data: bytes, content_type: str = None) -> bool:
         """Upload binary data to MinIO."""
         try:
+            self._ensure_bucket_exists()
             data_stream = io.BytesIO(data)
             self.client.put_object(
                 self.bucket,

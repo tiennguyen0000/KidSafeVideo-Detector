@@ -10,7 +10,7 @@ import numpy as np
 class ImageEncoder(nn.Module):
     """Base image encoder class."""
     
-    def __init__(self, mode: str, num_classes: int = 5):
+    def __init__(self, mode: str, num_classes: int = 4):
         super().__init__()
         self.mode = mode
         self.num_classes = num_classes
@@ -28,7 +28,7 @@ class UltraLightImageEncoder(ImageEncoder):
     consistent embeddings across different encoder instances (e.g., Spark workers).
     """
     
-    def __init__(self, num_classes: int = 5, embedding_dim: int = 512, hidden_dim: int = 256):
+    def __init__(self, num_classes: int = 4, embedding_dim: int = 512, hidden_dim: int = 256):
         super().__init__(mode='ultra_light', num_classes=num_classes)
         
         # Load PRETRAINED EfficientNet-B0 (outputs 1280d)
@@ -191,7 +191,7 @@ class BalancedImageEncoder(ImageEncoder):
     The fusion module will handle the dimension mismatch with text (768d).
     """
     
-    def __init__(self, num_classes: int = 5, embedding_dim: int = 2048, hidden_dim: int = 512):
+    def __init__(self, num_classes: int = 4, embedding_dim: int = 2048, hidden_dim: int = 512):
         super().__init__(mode='balanced', num_classes=num_classes)
         
         # Load PRETRAINED ResNet50 (outputs 2048d)
@@ -344,7 +344,7 @@ class BalancedImageEncoder(ImageEncoder):
         return embeddings
 
 
-def get_image_encoder(mode: str, num_classes: int = 5, config: dict = None):
+def get_image_encoder(mode: str, num_classes: int = 4, config: dict = None):
     """Factory function to get image encoder based on mode."""
     if mode == 'ultra_light':
         # Note: EfficientNet-B0 outputs 1280d, use raw output for cache compatibility

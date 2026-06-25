@@ -12,6 +12,12 @@ import {
     ArcElement,
 } from 'chart.js';
 import { Line, Bar } from 'react-chartjs-2';
+import {
+    getEncoderModeLabel,
+    getModelTypeLabel,
+    getVersionLabel,
+    isGatedModel,
+} from '../utils/modelDisplay';
 import './MetricsModal.css';
 
 ChartJS.register(
@@ -201,6 +207,10 @@ function MetricsModal({ modelId, onClose }) {
     if (!data) return null;
 
     const { model, epochs, summary } = data;
+    const modelTypeLabel = getModelTypeLabel(model.model_type);
+    const encoderModeLabel = getEncoderModeLabel(model.mode);
+    const versionLabel = getVersionLabel(model.version);
+    const showGateWeights = isGatedModel(model);
 
     // Prepare chart data
     const epochNumbers = epochs.map((e) => e.epoch);
@@ -300,7 +310,10 @@ function MetricsModal({ modelId, onClose }) {
         <div className="modal-overlay" onClick={onClose}>
             <div className="modal-content modal-xlarge" onClick={(e) => e.stopPropagation()}>
                 <div className="modal-header">
-                    <h2>Training Metrics - {model.version}</h2>
+                    <div className="modal-title-stack">
+                        <h2>Training Metrics - {modelTypeLabel}</h2>
+                        <span className="modal-subtitle">{versionLabel} · {encoderModeLabel} encoder config</span>
+                    </div>
                     <button className="btn-close" onClick={onClose}>
                         ×
                     </button>
@@ -310,8 +323,12 @@ function MetricsModal({ modelId, onClose }) {
                     {/* Summary Section */}
                     <div className="metrics-summary">
                         <div className="summary-card">
-                            <div className="summary-label">Mode</div>
-                            <div className="summary-value">{model.mode}</div>
+                            <div className="summary-label">Training Mode</div>
+                            <div className="summary-value">{modelTypeLabel}</div>
+                        </div>
+                        <div className="summary-card">
+                            <div className="summary-label">Encoder Config</div>
+                            <div className="summary-value">{encoderModeLabel}</div>
                         </div>
                         <div className="summary-card">
                             <div className="summary-label">Best Epoch</div>
@@ -473,11 +490,12 @@ function MetricsModal({ modelId, onClose }) {
                                 </div>
                             )}
                             
-                            {/* Gate Weights Analysis Section */}
-                            <GateWeightsSection 
-                                gateWeights={gateWeights} 
-                                loading={loadingGateWeights} 
-                            />
+                            {showGateWeights && (
+                                <GateWeightsSection
+                                    gateWeights={gateWeights}
+                                    loading={loadingGateWeights}
+                                />
+                            )}
                         </div>
                     )}
                 </div>

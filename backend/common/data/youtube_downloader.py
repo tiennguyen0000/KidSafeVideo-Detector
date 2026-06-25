@@ -319,9 +319,9 @@ def download_and_ingest_videos(
             logger.info(f"Ingested video: {video_url}")
             stats['ingested'] += 1
             
-            # Video status is already set to 'pending_preprocessing' by upsert_video_for_inference
+            # Video status is already set to 'pending' by upsert_video_for_inference
             # Preprocessing DAG will scan PostgreSQL for videos with this status
-            logger.info(f"Video marked as pending_preprocessing: {video_url[:50]}...")
+            logger.info(f"Video marked as pending: {video_url[:50]}...")
             
             # Cleanup local file
             try:

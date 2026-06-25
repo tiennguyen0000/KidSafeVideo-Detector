@@ -39,13 +39,13 @@ export function useIngest() {
      * @param {boolean} autoTrain - Automatically trigger training after preprocessing
      * @param {string} csvPath - Optional custom CSV file path
      */
-    const ingest = useCallback(async (autoTrain = true, csvPath = null) => {
+    const ingest = useCallback(async (autoTrain = true, csvPath = null, mode = 'ultra_light') => {
         setLoading(true);
         setError(null);
         setStatus('uploading');
 
         try {
-            const response = await triggerIngestion(autoTrain, csvPath);
+            const response = await triggerIngestion(autoTrain, csvPath, mode);
             setResult(response);
             setStatus('done');
             return response;

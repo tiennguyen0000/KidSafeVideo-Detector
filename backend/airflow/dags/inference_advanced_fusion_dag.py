@@ -1,12 +1,12 @@
 """
 Advanced Fusion Inference Pipeline DAG.
 
-Scans PostgreSQL for videos pending inference and runs predictions using the unified fusion model.
+Consumes mode-isolated Kafka jobs and runs predictions using the matching fusion model.
 Replaces legacy 4-model inference for better speed and accuracy.
 
 Workflow:
     1. Load fusion models (text encoder + image encoder + fusion model)
-    2. Scan PostgreSQL for videos with status='pending_inference'
+    2. Consume Kafka jobs from video-inference-{mode}
     3. Process batch of videos (lock, predict, save to DB, update status to 'classified')
 
 Expected performance:
@@ -15,20 +15,20 @@ Expected performance:
     - Single unified model (10-50MB vs 50-100MB)
 
 Spark Integration:
-    - If USE_SPARK=true and batch_size >= 20, uses Spark for parallel inference
-    - Otherwise falls back to sequential processing
+    - Spark is required for parallel inference
+    - Failures are persisted and surfaced; there is no sequential fallback
 
-Database-driven:
-    - Uses PostgreSQL status_preprocess field to track inference tasks
-    - No Kafka dependency (only used for video search → ingestion)
+Distributed coordination:
+    - Kafka transports mode-isolated work
+    - Citus inference_jobs stores durable status and retry metadata
 """
 
 import os
 from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.operators.python import PythonOperator
-from airflow.sensors.python import PythonSensor
 import logging
+from common.modes import normalize_mode
 
 # Setup logger
 logger = logging.getLogger(__name__)
@@ -56,8 +56,7 @@ def get_clients():
 # TASK FUNCTIONS
 # ============================================================================
 
-# Note: wait_for_inference_tasks sensor REMOVED - DAG is triggered by preprocessing
-# when messages are pushed to Kafka. No polling needed, prevents message loss.
+# The DAG is triggered after preprocessing/API publishes mode-specific Kafka jobs.
 
 
 def load_models(**context):
@@ -68,7 +67,7 @@ def load_models(**context):
     """
     db, _, _, config, load_advanced_fusion_models, _, get_cached_models, _ = get_clients()
     
-    mode = context['dag_run'].conf.get('mode', config.get('system.mode', 'ultra_light'))
+    mode = normalize_mode(context['dag_run'].conf.get('mode'))
     logger.info(f"Loading advanced fusion models for mode={mode}")
     
     # Check cache first
@@ -101,83 +100,84 @@ def load_models(**context):
 
 def process_inference_batch(**context):
     """
-    Process a batch of inference tasks from PostgreSQL.
+    Process a batch of inference tasks from a mode-specific Kafka topic.
     
     For each video:
-        1. Scan DB for videos with status='pending_inference'
-        2. Lock videos (update to 'processing')
+        1. Consume Kafka jobs for the requested mode
+        2. Lock durable inference_jobs rows
         3. Run prediction with fusion model
         4. Save prediction to database
         5. Update video status to 'classified'
     
     Batch size: 10 videos (configurable)
     
-    If USE_SPARK=true and batch_size >= 20, uses Spark for parallel processing.
+    Spark is required for parallel processing.
     """
     db, storage, queue, config, _, predict_advanced_fusion, get_cached_models, _ = get_clients()
     
-    mode = context['dag_run'].conf.get('mode', config.get('system.mode', 'ultra_light'))
+    mode = normalize_mode(context['dag_run'].conf.get('mode'))
     batch_size = context['dag_run'].conf.get('batch_size', 10)
     
     logger.info(f"Processing inference batch (mode={mode}, batch_size={batch_size})")
+
+    if not is_spark_enabled():
+        raise RuntimeError("Spark is required for inference; set USE_SPARK=true")
     
-    # =========================================================================
-    # Collect tasks from PostgreSQL (videos with status='pending_inference')
-    # =========================================================================
-    logger.info(f"Scanning PostgreSQL for videos with status='pending_inference'...")
-    
-    # Debug: Check videos with pending_inference status
-    debug_query = "SELECT COUNT(*) as count FROM videos WHERE status_preprocess = 'pending_inference'"
-    debug_result = db.execute(debug_query, fetch=True)
-    if debug_result:
-        logger.info(f"Debug: Found {debug_result[0].get('count', 0)} videos with status='pending_inference' in videos table")
-    
-    # Debug: Check inference samples
-    debug_samples_query = "SELECT COUNT(*) as count FROM training_samples_v2 WHERE split = 'inference'"
-    debug_samples_result = db.execute(debug_samples_query, fetch=True)
-    if debug_samples_result:
-        logger.info(f"Debug: Found {debug_samples_result[0].get('count', 0)} inference samples in training_samples_v2")
-    
-    videos = db.get_videos_pending_inference(limit=batch_size)
-    
-    if not videos:
-        logger.warning("No videos pending inference found by get_videos_pending_inference()")
-        logger.info("This could mean:")
-        logger.info("  1. Videos don't have status='pending_inference'")
-        logger.info("  2. Videos don't have inference samples in training_samples_v2")
-        logger.info("  3. Preprocessing hasn't completed yet")
-        return {'processed': 0, 'failed': 0, 'mode': mode}
-    
-    logger.info(f"Found {len(videos)} videos pending inference")
-    
-    # Lock videos (update status to 'processing')
-    video_ids = []
-    tasks = []
-    for video in videos:
-        video_id = video['video_id']
-        sample_id = video.get('sample_id')
+    from common.io.kafka_client import get_kafka_consumer
+
+    consumer = get_kafka_consumer(group_id=f"inference-dag-{mode}", auto_offset_reset='earliest')
+    try:
+        tasks = list(consumer.consume_inference_tasks(
+            mode=mode,
+            max_messages=int(batch_size),
+            timeout_ms=10000,
+        ))
+    finally:
+        consumer.close()
+
+    if not tasks:
+        jobs = db.get_recoverable_inference_jobs(mode, int(batch_size))
+        tasks = [{
+            'video_id': job['video_id'],
+            'mode': job['mode'],
+            'sample_id': job['sample_id'],
+            'metadata': {'source': 'citus_recovery'},
+        } for job in jobs]
+        if tasks:
+            logger.warning("Recovering %s durable inference jobs for mode=%s", len(tasks), mode)
+        else:
+            logger.info("No Kafka or durable inference tasks available for mode=%s", mode)
+            return {'processed': 0, 'failed': 0, 'mode': mode}
+
+    logger.info("Consumed %s Kafka inference tasks for mode=%s", len(tasks), mode)
+    locked_tasks = []
+    for task in tasks:
+        video_id = task.get('video_id')
+        sample_id = task.get('sample_id')
+        task_mode = task.get('mode')
         
-        if not sample_id:
-            logger.warning(f"Video {video_id} has no sample_id, skipping")
+        if not video_id or not sample_id or task_mode != mode:
+            raise ValueError(f"Invalid inference Kafka metadata: {task}")
+
+        existing_job = db.get_inference_job(video_id, mode)
+        if existing_job and existing_job.get('status') == 'completed':
+            logger.info("Skipping completed duplicate Kafka task: %s (%s)", video_id, mode)
             continue
         
         try:
-            db.update_video_status(video_id, 'processing')
-            video_ids.append(video_id)
-            tasks.append({
-                'video_id': video_id,
-                'sample_id': sample_id,
-            })
+            db.upsert_inference_job(video_id, mode, sample_id, status='processing')
+            locked_tasks.append(task)
             logger.info(f"  Locked video: {video_id[:50]}... (sample={sample_id})")
         except Exception as e:
             logger.error(f"Failed to lock video {video_id}: {e}")
     
+    tasks = locked_tasks
     if not tasks:
         logger.warning("No valid tasks after locking videos")
         return {'processed': 0, 'failed': 0, 'mode': mode}
     
     # =========================================================================
-    # Try Spark processing (similar to training - always try if enabled)
+    # Spark processing is mandatory; errors are persisted and re-raised.
     # =========================================================================
     if is_spark_enabled():
         try:
@@ -199,14 +199,7 @@ def process_inference_batch(**context):
                 
                 # Get model path
                 active_models = db.get_active_models(mode)
-                fusion_model = active_models.get('fusion') or active_models.get('fusion_gated')
-                
-                if not fusion_model:
-                    # Try to find any fusion model
-                    fusion_models = {k: v for k, v in active_models.items() if k.startswith('fusion')}
-                    if fusion_models:
-                        fusion_model = list(fusion_models.values())[0]
-                        logger.info(f"Using fusion model: {list(fusion_models.keys())[0]}")
+                fusion_model = active_models.get('fusion_gated')
                 
                 if fusion_model:
                     processor = SparkBatchProcessor()
@@ -243,7 +236,7 @@ def process_inference_batch(**context):
                             
                             if pred.get('status') != 'success':
                                 logger.warning(f"Prediction failed for {video_id}: {pred.get('error', 'unknown error')}")
-                                db.update_video_status(video_id, 'error')
+                                db.upsert_inference_job(video_id, mode, task.get('sample_id'), status='error', error=pred.get('error', 'Spark inference failed'))
                                 failed_count += 1
                                 continue
                             
@@ -256,6 +249,7 @@ def process_inference_batch(**context):
                                 p_final=pred.get('probabilities', {}),
                                 confidence=pred.get('confidence', 0.0)
                             )
+                            db.upsert_inference_job(video_id, mode, task.get('sample_id'), status='completed')
                             db.update_video_status(video_id, 'classified')
                             processed += 1
                             logger.debug(f"✅ Spark processed: {video_id[:50]}... → {pred['y_pred']}")
@@ -266,99 +260,14 @@ def process_inference_batch(**context):
                     logger.info(f"✅ Spark inference complete: {processed} succeeded, {failed_count} failed out of {len(tasks)} total")
                     return {'processed': processed, 'failed': failed_count, 'mode': mode}
                 else:
-                    logger.warning("No fusion model found, cannot use Spark inference")
-                    raise ValueError("No fusion model found")
+                    raise ValueError(f"No active fusion_gated model found for mode={mode}")
         
         except Exception as e:
-            logger.warning(f"⚠️ Spark inference failed, falling back to sequential: {e}")
-            logger.debug(f"Spark error details: {e}", exc_info=True)
+            for task in tasks:
+                db.upsert_inference_job(task['video_id'], mode, task['sample_id'], status='error', error=str(e))
+            raise
     
-    # =========================================================================
-    # Sequential processing (fallback)
-    # =========================================================================
-    models = get_cached_models(mode)
-    if not models:
-        logger.error("Models not loaded! Run load_models task first.")
-        raise ValueError("Models not loaded")
-    
-    processed = 0
-    failed = 0
-    
-    for i, task in enumerate(tasks):
-        video_id = task.get('video_id')
-        sample_id = task.get('sample_id')
-        
-        logger.info(f"[{i+1}/{len(tasks)}] Processing: video={video_id}, sample={sample_id}")
-        
-        try:
-            result = predict_advanced_fusion(video_id, models, sample_id=sample_id)
-            
-            if not result:
-                raise ValueError(f"Prediction returned None for {video_id}")
-            
-            db.insert_prediction(
-                video_id=video_id,
-                mode=mode,
-                y_pred=result['prediction'],
-                p_text={},
-                p_img={},
-                p_final=result.get('class_probs', {}),
-                confidence=result['confidence']
-            )
-            
-            db.update_video_status(video_id, 'classified')
-            
-            logger.info(f"✅ {video_id}: {result['prediction']} (conf={result['confidence']:.3f})")
-            processed += 1
-        
-        except Exception as e:
-            logger.error(f"❌ Failed to process {video_id}: {e}")
-            failed += 1
-            
-            try:
-                db.update_video_status(video_id, 'error')
-            except:
-                pass
-    
-    logger.info(f"Batch complete: {processed} succeeded, {failed} failed")
-    
-    # =========================================================================
-    # CHECK FOR MORE PENDING VIDEOS AND TRIGGER ANOTHER RUN
-    # =========================================================================
-    remaining_query = """
-        SELECT COUNT(*) as count FROM videos 
-        WHERE status_preprocess = 'pending_inference'
-    """
-    try:
-        result = db.execute(remaining_query, fetch=True)
-        remaining_count = result[0]['count'] if result else 0
-        
-        if remaining_count > 0:
-            logger.info(f"⚠️  Still {remaining_count} videos pending inference. Triggering another run...")
-            
-            from airflow.api.common.trigger_dag import trigger_dag as trigger_dag_run
-            run_id = f"auto_continue_{datetime.now().isoformat()}"
-            
-            try:
-                trigger_dag_run(
-                    dag_id='inference_advanced_fusion',
-                    run_id=run_id,
-                    conf={"mode": mode, "batch_size": min(remaining_count, batch_size), "auto_triggered": True}
-                )
-                logger.info(f"✅ Triggered next inference run for {remaining_count} remaining videos")
-            except Exception as e:
-                logger.warning(f"Could not auto-trigger next run: {e}")
-                logger.info("You may need to manually trigger the inference DAG again")
-        else:
-            logger.info("✅ All videos classified! No pending inference remaining.")
-    except Exception as e:
-        logger.warning(f"Could not check remaining videos: {e}")
-    
-    return {
-        'processed': processed,
-        'failed': failed,
-        'mode': mode
-    }
+    raise RuntimeError("Spark inference exited without producing a result")
 
 
 def cleanup_models(**context):

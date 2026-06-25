@@ -39,6 +39,24 @@
     flex-shrink: 0;
 }
 
+.mode-control {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--border-interactive);
+    border-radius: var(--radius-lg);
+    background: var(--bg-elevated);
+}
+
+.mode-control > span {
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+
 /* === Video Grid === */
 .video-grid {
     display: grid;

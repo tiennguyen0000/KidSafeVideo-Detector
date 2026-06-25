@@ -70,46 +70,41 @@ export async function getSearchResults(dagRunId) {
 /**
  * Run inference on a video
  * @param {string} videoId - YouTube video ID
- * @param {string} pipeline - 'local' or 'colab'
+ * @param {string | null} mode - Optional inference mode ('ultra_light' or 'balanced')
  */
-export async function runInference(videoId, pipeline = 'local') {
+export async function runInference(videoId, mode = null) {
     return request('/api/inference', {
         method: 'POST',
-        body: JSON.stringify({ video_id: videoId, pipeline }),
+        body: JSON.stringify({ video_id: videoId, mode }),
     });
 }
 
 /**
  * Run batch inference on multiple videos from search results
  * @param {Array} videos - List of video objects from search
- * @param {string} pipeline - 'local' or 'colab'
+ * @param {string | null} mode - Optional inference mode ('ultra_light' or 'balanced')
  */
-export async function runBatchInference(videos, pipeline = 'local') {
+export async function runBatchInference(videos, mode = null) {
     return request('/api/inference/batch', {
         method: 'POST',
-        body: JSON.stringify({ videos, pipeline }),
+        body: JSON.stringify({ videos, mode }),
     });
 }
 
 /**
  * Get prediction for a video
  * @param {string} videoId - Video ID
+ * @param {string | null} mode - Optional inference mode ('ultra_light' or 'balanced')
  */
-export async function getPrediction(videoId) {
-    return request(`/api/inference/${videoId}`);
-}
-
-/**
- * List videos with optional filters
- * @param {string} status - Filter by status
- * @param {number} limit - Max results
- */
-export async function listVideos(status = null, limit = 100) {
+export async function getPrediction(videoId, mode = null) {
     const params = new URLSearchParams();
-    if (status) params.append('status', status);
-    params.append('limit', limit.toString());
+    if (mode) {
+        params.append('mode', mode);
+    }
 
-    return request(`/api/videos?${params.toString()}`);
+    const query = params.toString();
+    const suffix = query ? `?${query}` : '';
+    return request(`/api/inference/${videoId}${suffix}`);
 }
 
 /**
@@ -131,9 +126,10 @@ export async function listCsvFiles() {
  * @param {boolean} autoTrain - Auto trigger training
  * @param {string} csvPath - Optional custom CSV file path
  */
-export async function triggerIngestion(autoTrain = true, csvPath = null) {
+export async function triggerIngestion(autoTrain = true, csvPath = null, mode = 'ultra_light') {
     const params = new URLSearchParams();
     params.append('auto_train', autoTrain.toString());
+    params.append('mode', mode);
     if (csvPath) {
         params.append('csv_path', csvPath);
     }
@@ -147,18 +143,33 @@ export async function triggerIngestion(autoTrain = true, csvPath = null) {
  * Trigger model training
  * @param {string} mode - 'ultra_light' or 'balanced'
  * @param {number} epochs - Number of epochs
- * @param {string} fusionType - 'gated' or 'attention'
+ * @param {string} fusionType - 'gated', 'image_only', 'text_only', or 'average'
+ * @param {Object} options - Spark training options
  */
-export async function triggerTraining(mode = 'ultra_light', epochs = 20, fusionType = 'gated') {
+export async function triggerTraining(
+    mode = 'ultra_light',
+    epochs = 20,
+    fusionType = 'gated',
+    options = {},
+) {
+    const {
+        skipPrecomputeIfCached = false,
+    } = options;
+
     const formData = new FormData();
     formData.append('mode', mode);
     formData.append('epochs', epochs.toString());
     formData.append('fusion_type', fusionType);
+    formData.append('skip_precompute_if_cached', skipPrecomputeIfCached.toString());
 
     return request('/api/train', {
         method: 'POST',
         body: formData,
     });
+}
+
+export async function getTrainingJob(jobId) {
+    return request(`/api/training-jobs/${jobId}`);
 }
 
 /**
@@ -189,12 +200,13 @@ export default {
     searchVideos,
     getSearchResults,
     runInference,
+    runBatchInference,
     getPrediction,
-    listVideos,
     getStatistics,
     listCsvFiles,
     triggerIngestion,
     triggerTraining,
+    getTrainingJob,
     listModels,
     getFusionConfig,
     triggerPreprocessing,

@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useIngest } from '../hooks/useIngest';
-import { useTrain, PIPELINES } from '../hooks/useTrain';
+import { PIPELINES, useTrain } from '../hooks/useTrain';
 import MetricsModal from '../components/MetricsModal';
+import { getEncoderModeLabel, getModelTypeLabel, getVersionLabel } from '../utils/modelDisplay';
 import './TrainingPage.css';
 
 function TrainingPage() {
@@ -12,7 +13,6 @@ function TrainingPage() {
         result: ingestResult,
         status: ingestStatus,
         ingest,
-        reset: resetIngest,
         csvFiles,
         csvFilesLoading,
         loadCsvFiles,
@@ -21,20 +21,21 @@ function TrainingPage() {
     const {
         pipeline,
         setPipeline,
+        mode,
+        setMode,
         epochs,
         setEpochs,
+        skipPrecomputeIfCached,
+        setSkipPrecomputeIfCached,
         pipelineConfig,
         loading: trainLoading,
         error: trainError,
         result: trainResult,
         status: trainStatus,
         startTraining,
-        reset: resetTraining,
-        models,
         modelsLoading,
         loadData,
         getModelsByPipeline,
-        fusionConfig,
         getFusionConfigByPipeline,
     } = useTrain();
 
@@ -42,11 +43,6 @@ function TrainingPage() {
     const [selectedCsv, setSelectedCsv] = useState('labels.csv');
     const [message, setMessage] = useState(null);
     const [selectedModelId, setSelectedModelId] = useState(null);
-
-    // Debug selected model ID
-    useEffect(() => {
-        console.log('selectedModelId changed:', selectedModelId);
-    }, [selectedModelId]);
 
     // Handle ingest result
     useEffect(() => {
@@ -91,23 +87,14 @@ function TrainingPage() {
     // Handle ingest click
     const handleIngest = useCallback(async () => {
         setMessage(null);
-        try {
-            // Pass selected CSV if not default
-            const csvPath = selectedCsv !== 'labels.csv' ? selectedCsv : null;
-            await ingest(autoTrain, csvPath);
-        } catch (err) {
-            // Error handled by hook
-        }
-    }, [ingest, autoTrain, selectedCsv]);
+        const csvPath = selectedCsv !== 'labels.csv' ? selectedCsv : null;
+        await ingest(autoTrain, csvPath, mode);
+    }, [ingest, autoTrain, selectedCsv, mode]);
 
     // Handle train click
     const handleTrain = useCallback(async () => {
         setMessage(null);
-        try {
-            await startTraining();
-        } catch (err) {
-            // Error handled by hook
-        }
+        await startTraining();
     }, [startTraining]);
 
     // Get models for current pipeline
@@ -203,29 +190,49 @@ function TrainingPage() {
                 {/* Pipeline Section */}
                 <div className="card pipeline-card">
                     <div className="card-header">
-                        <h2 className="card-title">Training Pipeline</h2>
+                        <h2 className="card-title">Training Modes</h2>
                     </div>
 
                     <div className="card-body">
-                        {/* Pipeline Toggle */}
-                        <div className="toggle-group pipeline-toggle">
-                            <button
-                                className={`toggle-option ${pipeline === 'local' ? 'active' : ''}`}
-                                onClick={() => setPipeline('local')}
-                            >
-                                Local
-                            </button>
-                            <button
-                                className={`toggle-option ${pipeline === 'colab' ? 'active' : ''}`}
-                                onClick={() => setPipeline('colab')}
-                            >
-                                Colab
-                            </button>
+                        <div className="encoder-mode-selector">
+                            <div>
+                                <strong>Encoder mode</strong>
+                                <p>Chọn cấu hình encoder dùng cho training và auto-train sau ingest.</p>
+                            </div>
+                            <div className="toggle-group">
+                                {['ultra_light', 'balanced'].map((option) => (
+                                    <button
+                                        key={option}
+                                        className={`toggle-option ${mode === option ? 'active' : ''}`}
+                                        onClick={() => setMode(option)}
+                                    >
+                                        {getEncoderModeLabel(option)}
+                                    </button>
+                                ))}
+                            </div>
                         </div>
 
-                        {/* Pipeline Info */}
-                        <div className={`pipeline-info pipeline-${pipeline === 'local' ? 'success' : 'accent'}`}>
+                        {/* Training Mode Toggle */}
+                        <div className="toggle-group pipeline-toggle">
+                            {Object.values(PIPELINES).map((option) => (
+                                <button
+                                    key={option.id}
+                                    className={`toggle-option ${pipeline === option.id ? 'active' : ''}`}
+                                    onClick={() => setPipeline(option.id)}
+                                >
+                                    {option.name.replace('Baseline: ', '')}
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Training Mode Info */}
+                        <div className={`pipeline-info pipeline-${pipelineConfig?.tone || 'accent'}`}>
                             <h3>{pipelineConfig?.name}</h3>
+                            <div className="pipeline-fusion">
+                                <strong>Encoder:</strong> {mode === 'balanced'
+                                    ? 'ResNet50 + Vietnamese SimCSE/PhoBERT'
+                                    : 'EfficientNet-B0 + multilingual MiniLM'}
+                            </div>
                             <div className="pipeline-models">
                                 <strong>Models:</strong>
                                 <ul>
@@ -257,6 +264,22 @@ function TrainingPage() {
                             />
                         </div>
 
+                        <div className="training-options">
+                            <div className="spark-backend-note">
+                                <strong>Spark backend bắt buộc</strong>
+                                <span>Spark phân phối bước chuẩn bị embedding; fusion head được tối ưu trên driver.</span>
+                            </div>
+
+                            <label className="checkbox-label">
+                                <input
+                                    type="checkbox"
+                                    checked={skipPrecomputeIfCached}
+                                    onChange={(e) => setSkipPrecomputeIfCached(e.target.checked)}
+                                />
+                                <span className="checkbox-text">Skip precompute nếu embedding cache đã có sẵn</span>
+                            </label>
+                        </div>
+
                         <button
                             className="btn btn-primary btn-lg"
                             onClick={handleTrain}
@@ -271,7 +294,7 @@ function TrainingPage() {
             {/* Model History */}
             <div className="card models-card">
                 <div className="card-header">
-                    <h2 className="card-title">Model History ({pipeline === 'local' ? 'Ultra-Light' : 'Balanced'})</h2>
+                    <h2 className="card-title">Model History ({pipelineConfig?.name || 'Selected Pipeline'})</h2>
                     <button className="btn btn-secondary" onClick={loadData} disabled={modelsLoading}>
                         {modelsLoading ? 'Loading...' : 'Refresh'}
                     </button>
@@ -287,7 +310,8 @@ function TrainingPage() {
                             <table className="models-table">
                                 <thead>
                                     <tr>
-                                        <th>Type</th>
+                                        <th>Training Mode</th>
+                                        <th>Encoder Config</th>
                                         <th>Version</th>
                                         <th>Status</th>
                                         <th>Accuracy</th>
@@ -298,8 +322,9 @@ function TrainingPage() {
                                 <tbody>
                                     {currentModels.map((model) => (
                                         <tr key={model.id}>
-                                            <td>{model.model_type}</td>
-                                            <td>v{model.version}</td>
+                                            <td>{getModelTypeLabel(model.model_type)}</td>
+                                            <td>{getEncoderModeLabel(model.mode)}</td>
+                                            <td>{getVersionLabel(model.version)}</td>
                                             <td>
                                                 {model.is_active ? (
                                                     <span className="status-active">Active</span>
@@ -322,10 +347,7 @@ function TrainingPage() {
                                             <td>
                                                 <button
                                                     className="btn btn-sm btn-secondary"
-                                                    onClick={() => {
-                                                        console.log('Button clicked, model.id:', model.id);
-                                                        setSelectedModelId(model.id);
-                                                    }}
+                                                    onClick={() => setSelectedModelId(model.id)}
                                                     title="View detailed metrics"
                                                 >
                                                     View Metrics

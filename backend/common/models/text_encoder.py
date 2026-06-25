@@ -8,7 +8,7 @@ from sentence_transformers import SentenceTransformer
 class TextEncoder(nn.Module):
     """Base text encoder class."""
     
-    def __init__(self, mode: str, num_classes: int = 5):
+    def __init__(self, mode: str, num_classes: int = 4):
         super().__init__()
         self.mode = mode
         self.num_classes = num_classes
@@ -29,7 +29,7 @@ class UltraLightTextEncoder(TextEncoder):
     
     def __init__(
         self, 
-        num_classes: int = 5, 
+        num_classes: int = 4,
         embedding_dim: int = 384, 
         hidden_dim: int = 256,
         model_name: str = 'sentence-transformers/all-MiniLM-L6-v2'
@@ -156,11 +156,17 @@ class UltraLightTextEncoder(TextEncoder):
 class BalancedTextEncoder(TextEncoder):
     """Balanced text encoder using pretrained PhoBERT (frozen backbone)."""
     
-    def __init__(self, num_classes: int = 5, embedding_dim: int = 768, hidden_dim: int = 512):
+    def __init__(
+        self,
+        num_classes: int = 4,
+        embedding_dim: int = 768,
+        hidden_dim: int = 512,
+        model_name: str = 'VoVanPhuc/sup-SimCSE-VietNamese-phobert-base',
+    ):
         super().__init__(mode='balanced', num_classes=num_classes)
         
         # Load PRETRAINED PhoBERT
-        self.model_name = 'vinai/phobert-base'
+        self.model_name = model_name
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
         self.encoder = AutoModel.from_pretrained(self.model_name)
         
@@ -250,7 +256,7 @@ class BalancedTextEncoder(TextEncoder):
         return embeddings
 
 
-def get_text_encoder(mode: str, num_classes: int = 5, config: dict = None):
+def get_text_encoder(mode: str, num_classes: int = 4, config: dict = None):
     """Factory function to get text encoder based on mode."""
     if mode == 'ultra_light':
         embedding_dim = config.get('text_embedding_dim', 384) if config else 384
@@ -260,6 +266,7 @@ def get_text_encoder(mode: str, num_classes: int = 5, config: dict = None):
     elif mode == 'balanced':
         embedding_dim = config.get('text_embedding_dim', 768) if config else 768
         hidden_dim = config.get('hidden_dim', 512) if config else 512
-        return BalancedTextEncoder(num_classes, embedding_dim, hidden_dim)
+        model_name = config.get('text_encoder', 'VoVanPhuc/sup-SimCSE-VietNamese-phobert-base') if config else 'VoVanPhuc/sup-SimCSE-VietNamese-phobert-base'
+        return BalancedTextEncoder(num_classes, embedding_dim, hidden_dim, model_name)
     else:
         raise ValueError(f"Unknown mode: {mode}")

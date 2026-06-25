@@ -48,6 +48,17 @@
     color: var(--text-primary);
 }
 
+.modal-title-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.modal-subtitle {
+    color: var(--text-secondary);
+    font-size: 0.875rem;
+}
+
 .btn-close {
     background: none;
     border: none;

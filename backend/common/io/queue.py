@@ -51,8 +51,7 @@ class QueueClient:
                 VALUES (%s, %s, %s)
                 ON CONFLICT (dag_run_id) DO UPDATE
                 SET videos = EXCLUDED.videos,
-                    expires_at = EXCLUDED.expires_at,
-                    created_at = CURRENT_TIMESTAMP
+                    expires_at = EXCLUDED.expires_at
             """
             
             import psycopg2.extras
@@ -115,4 +114,3 @@ class QueueClient:
 
 # Global queue client instance
 queue = QueueClient()
-

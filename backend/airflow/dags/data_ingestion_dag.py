@@ -13,6 +13,15 @@ import sys
 
 sys.path.insert(0, '/opt/airflow')
 
+from common.modes import normalize_mode
+from common.video_status import (
+    STATUS_CLASSIFIED,
+    STATUS_PENDING,
+    STATUS_PENDING_TO_INFERENCE,
+    STATUS_PREPROCESSED,
+    STATUS_PROCESSING_INFERENCE,
+)
+
 logger = logging.getLogger(__name__)
 
 default_args = {
@@ -50,6 +59,7 @@ def run_ingestion(**context):
     
     conf = context["dag_run"].conf or {}
     auto_train = conf.get("auto_train", True)
+    mode = normalize_mode(conf.get("mode"))
     csv_path = conf.get("csv_path")  # Optional custom CSV path
     
     logger.info("=" * 80)
@@ -69,10 +79,14 @@ def run_ingestion(**context):
     results = ingestion.ingest_all()
     
     logger.info(f"Ingestion completed: {results}")
+
+    if results.get("total", 0) > 0 and results.get("success", 0) == 0:
+        raise ValueError(f"Ingestion failed for all {results['total']} videos")
     
     # Store results for downstream tasks
     context["ti"].xcom_push(key="ingestion_results", value=results)
     context["ti"].xcom_push(key="auto_train", value=auto_train)
+    context["ti"].xcom_push(key="mode", value=mode)
     context["ti"].xcom_push(key="source", value="csv")
     
     return results
@@ -90,6 +104,7 @@ def ingest_from_youtube_search(**context):
     
     conf = context["dag_run"].conf or {}
     videos = conf.get("videos", [])
+    mode = normalize_mode(conf.get("mode"))
     
     if not videos:
         logger.info("No videos provided in config")
@@ -146,6 +161,7 @@ def ingest_from_youtube_search(**context):
         context["ti"].xcom_push(key="new_videos", value=new_videos)
         context["ti"].xcom_push(key="existing_videos", value=existing_videos)
         context["ti"].xcom_push(key="source", value="internet")
+        context["ti"].xcom_push(key="mode", value=mode)
         context["ti"].xcom_push(key="ingested_video_urls", value=[])
         logger.info(f"YouTube ingestion completed: {results}")
         return results
@@ -164,6 +180,9 @@ def ingest_from_youtube_search(**context):
         "ingested": download_results.get("ingested", 0),
         "failed": download_results.get("failed", 0),
     }
+
+    if results["new_videos"] > 0 and results["ingested"] == 0:
+        raise ValueError(f"Could not ingest any of the {results['new_videos']} new videos")
     
     # Store results
     context["ti"].xcom_push(key="ingestion_results", value=results)
@@ -171,6 +190,7 @@ def ingest_from_youtube_search(**context):
     context["ti"].xcom_push(key="new_videos", value=new_videos)
     context["ti"].xcom_push(key="existing_videos", value=existing_videos)
     context["ti"].xcom_push(key="source", value="internet")
+    context["ti"].xcom_push(key="mode", value=mode)
     
     # Store video URLs for preprocessing
     ingested_urls = [v.get("videoUrl") for v in new_videos[:results.get("ingested", 0)]]
@@ -198,48 +218,71 @@ def _safe_trigger_dag(dag_id: str, run_id_prefix: str, conf: dict):
         return False
 
 
-def _queue_preprocessed_videos(preprocessed_videos: list) -> int:
-    """Mark preprocessed videos as ready for inference by updating DB status. Returns count of videos marked."""
+def _queue_preprocessed_videos(preprocessed_videos: list, mode: str) -> int:
+    """Mark preprocessed videos as ready for inference without reprocessing them."""
     from common.io import db
+    from common.io.kafka_client import send_inference_task
     
     added_count = 0
     for v in preprocessed_videos:
         video_url = v["video_url"]
+        current_status = v.get("status")
+
+        if current_status == STATUS_PROCESSING_INFERENCE:
+            logger.info(f"Already processing inference: {video_url[:30]}...")
+            added_count += 1
+            continue
+
         samples = db.execute(
-            "SELECT sample_id FROM training_samples_v2 WHERE video_id = %s AND split = 'inference'",
+            "SELECT sample_id FROM samples WHERE video_id = %s AND split = 'inference'",
             (video_url,),
             fetch=True
         ) or []
         
         if samples:
             sample_id = samples[0]['sample_id']
-            # Update status to pending_inference (inference DAG will pick it up)
-            db.update_video_status(video_url, 'pending_inference')
+            db.upsert_inference_job(video_url, mode, sample_id, status="pending")
+            if not send_inference_task(video_url, mode, sample_id, {"source": "data_ingestion"}):
+                db.upsert_inference_job(video_url, mode, sample_id, status="error", error="Kafka enqueue failed")
+                raise RuntimeError(f"Could not enqueue inference for {video_url}")
             added_count += 1
-            logger.info(f"Marked as pending_inference: {video_url[:30]}... (sample={sample_id})")
+            logger.info(
+                f"Marked as {STATUS_PENDING_TO_INFERENCE}: "
+                f"{video_url[:30]}... (sample={sample_id})"
+            )
         else:
-            logger.warning(f"No sample found for {video_url[:30]}..., marking as pending_preprocessing")
-            # Mark as pending_preprocessing (preprocessing DAG will pick it up)
-            db.update_video_status(video_url, 'pending_preprocessing')
+            logger.warning(
+                f"No inference sample found for {video_url[:30]}..., "
+                f"marking as {STATUS_PENDING} for preprocessing"
+            )
+            db.update_video_status(video_url, STATUS_PENDING)
     
     return added_count
 
 
-def _handle_internet_trigger(ingested_count: int, existing_videos: list, total_videos: list):
+def _handle_internet_trigger(ingested_count: int, existing_videos: list, total_videos: list, mode: str):
     """Handle internet source: trigger preprocessing or inference based on video state."""
-    PREPROCESS_CONF = {"source": "internet", "trigger_inference": True}
+    PREPROCESS_CONF = {"source": "internet", "trigger_inference": True, "mode": mode}
         
     # Case 3: Handle existing videos
-    preprocessed_videos = [v for v in existing_videos if v.get("status") == "preprocessed"]
+    preprocessed_videos = [
+        v for v in existing_videos
+        if v.get("status") in {
+            STATUS_PREPROCESSED,
+            STATUS_PENDING_TO_INFERENCE,
+            STATUS_PROCESSING_INFERENCE,
+            STATUS_CLASSIFIED,
+        }
+    ]
     
     
     # Case 4: Some videos already preprocessed - try to queue for inference
-    added_count = _queue_preprocessed_videos(preprocessed_videos)
+    added_count = _queue_preprocessed_videos(preprocessed_videos, mode)
     
     if added_count > 0:
         logger.info(f"Added {added_count} videos to inference queue, triggering inference DAG")
         _safe_trigger_dag("inference_advanced_fusion", "inference_existing", 
-                          {"source": "internet"})
+                          {"source": "internet", "mode": mode})
     
 
     if added_count < len(total_videos):
@@ -253,13 +296,14 @@ def trigger_preprocessing(**context):
     """Trigger preprocessing pipeline if ingestion was successful."""
     results = context["ti"].xcom_pull(key="ingestion_results")
     source = context["ti"].xcom_pull(key="source")
+    mode = normalize_mode(context["ti"].xcom_pull(key="mode"))
     
     if source == "internet":
         ingested_count = results.get("ingested", 0)
         existing_videos = context["ti"].xcom_pull(key="existing_videos") or []
         total_videos = context["ti"].xcom_pull(key="total_videos") or []
 
-        _handle_internet_trigger(ingested_count, existing_videos, total_videos)
+        _handle_internet_trigger(ingested_count, existing_videos, total_videos, mode)
     
     elif source == "csv":
         success_count = results.get("success", 0)
@@ -268,6 +312,7 @@ def trigger_preprocessing(**context):
             _safe_trigger_dag("video_preprocessing_pipeline", "csv_ingestion", {
                 "source": "csv",
                 "trigger_training": context["ti"].xcom_pull(key="auto_train"),
+                "mode": mode,
             })
         else:
             logger.info("No CSV videos to process")

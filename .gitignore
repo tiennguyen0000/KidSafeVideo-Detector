@@ -22,12 +22,19 @@ wheels/
 venv/
 env/
 ENV/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # Data
-data/raw/videos/*
+data/**
+!data/
+!data/.gitkeep
+!data/raw/
+!data/raw/.gitkeep
+!data/raw/videos/
 !data/raw/videos/.gitkeep
-data/processed/
-data/artifacts/
 
 # Docker
 .env
@@ -43,6 +50,7 @@ data/artifacts/
 logs/
 *.log
 airflow/logs/
+backend/airflow/logs/
 
 # Model weights (too large for git)
 *.pt
@@ -62,10 +70,18 @@ Thumbs.db
 tmp/
 temp/
 *.tmp
+ray_results/
+airflow-cache/
+minio-data/
+postgres-data/
+test-results/
+playwright-report/
 
 
 # frontend
-frontend/node_modules/*
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
 
 # Large files
 *.mp4
@@ -74,6 +90,23 @@ frontend/node_modules/*
 *.mov
 *.zip
 data.zip
+*.tar
+*.tar.gz
+*.tgz
+
+# LaTeX generated files
+*.aux
+*.bbl
+*.bcf
+*.blg
+*.fdb_latexmk
+*.fls
+*.lof
+*.lot
+*.out
+*.run.xml
+*.synctex.gz
+*.toc
 
 docs/*
 

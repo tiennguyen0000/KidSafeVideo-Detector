@@ -1,5 +1,8 @@
 system:
-  mode: ultra_light  # 'ultra_light' or 'balanced'
+  default_mode: ultra_light
+  available_modes:
+    - ultra_light
+    - balanced
   max_ram_gb: 16
   
 data:
@@ -16,7 +19,7 @@ models:
     text_embedding_dim: 384  # MiniLM = 384 dims
     image_embedding_dim: 1280  # EfficientNet-B0 raw output (keep for cache compatibility)
     hidden_dim: 256
-    num_classes: 5
+    num_classes: 4
   
   balanced:
     text_encoder: VoVanPhuc/sup-SimCSE-VietNamese-phobert-base  # SimCSE fine-tuned PhoBERT
@@ -24,7 +27,7 @@ models:
     text_embedding_dim: 768  # PhoBERT = 768 dims
     image_embedding_dim: 2048  # ResNet50 raw output (no dim_reducer for max info)
     hidden_dim: 512
-    num_classes: 5
+    num_classes: 4
 
 fusion:
   default_weights:

@@ -10,6 +10,7 @@ All heavy processing (video search, inference, training) is done by Airflow work
 """
 import os
 import logging
+import uuid
 from datetime import datetime
 from typing import Optional
 import httpx
@@ -18,6 +19,20 @@ from fastapi import APIRouter, HTTPException, Form
 from pydantic import BaseModel
 
 from common.io import db, queue
+from common.io.kafka_client import send_inference_task, send_training_task
+from common.modes import DEFAULT_MODE, VALID_MODES, normalize_mode
+from common.video_status import (
+    STATUS_CLASSIFIED,
+    STATUS_ERROR,
+    STATUS_PENDING,
+    STATUS_PENDING_TO_INFERENCE,
+    STATUS_PREPROCESSED,
+    STATUS_PROCESSING,
+    STATUS_PROCESSING_INFERENCE,
+    api_inference_status,
+    is_preprocess_pending_status,
+    is_preprocess_processing_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +124,89 @@ async def call_airflow_api(endpoint: str, method: str = "GET", data: dict = None
         return {"status_code": 500, "error": str(e)}
 
 
+def normalize_video_lookup_id(video_id: str) -> str:
+    """Normalize frontend video identifiers to the DB video_id format."""
+    if video_id.startswith("yt_"):
+        return f"https://www.youtube.com/watch?v={video_id[3:]}"
+    if video_id.startswith("https://"):
+        return video_id
+    return video_id
+
+
+def ensure_pending_inference(video_id: str, current_status: str | None) -> bool:
+    """Move a preprocessed video into the inference-ready state when needed."""
+    if current_status in {STATUS_PENDING_TO_INFERENCE, STATUS_PROCESSING_INFERENCE, STATUS_CLASSIFIED}:
+        return False
+
+    db.update_video_status(video_id, STATUS_PENDING_TO_INFERENCE)
+    logger.info(f"Marked video as {STATUS_PENDING_TO_INFERENCE}: {video_id[:50]}...")
+    return True
+
+
+def build_pending_response(video_id: str, status: str | None, has_inference_sample: bool = False) -> dict:
+    """Map internal DB statuses to stable frontend polling responses."""
+    api_status = api_inference_status(status)
+
+    if status == STATUS_CLASSIFIED:
+        message = "Prediction may be in progress, please wait"
+    elif status == STATUS_PROCESSING_INFERENCE:
+        message = "Video is currently being classified"
+    elif status == STATUS_PENDING_TO_INFERENCE:
+        message = "Video is queued for inference"
+    elif status == STATUS_PROCESSING:
+        message = "Video is currently being preprocessed"
+    elif status == STATUS_PREPROCESSED and has_inference_sample:
+        message = "Video is ready for inference"
+        api_status = "pending"
+    elif status == STATUS_PREPROCESSED:
+        message = "Video preprocessing is finishing. Waiting for inference preparation"
+    elif status == STATUS_PENDING and has_inference_sample:
+        message = "Video is ready for inference"
+        api_status = "pending"
+    elif status == STATUS_PENDING:
+        message = "Video is queued for preprocessing"
+    elif status == STATUS_ERROR:
+        message = "Video processing failed"
+    elif status:
+        message = f"Video status: {status}"
+    else:
+        message = "Video status unknown"
+
+    return {
+        "video_id": video_id,
+        "status": api_status,
+        "message": message,
+    }
+
+
+def parse_bool_form(value, default: bool = False) -> bool:
+    """Parse boolean-like form/query values from FastAPI."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def normalize_inference_mode(value: str | None) -> str:
+    """Normalize inference mode values."""
+    try:
+        return normalize_mode(value, os.environ.get("MODEL_MODE", DEFAULT_MODE))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=str(exc),
+        ) from exc
+
+
+def enqueue_inference_job(video_id: str, mode: str, sample_id: str, source: str) -> None:
+    """Persist then publish an inference job. Kafka failure is explicit."""
+    db.upsert_inference_job(video_id, mode, sample_id, status="pending")
+    if not send_inference_task(video_id, mode, sample_id, {"source": source}):
+        db.upsert_inference_job(video_id, mode, sample_id, status="error", error="Kafka enqueue failed")
+        raise HTTPException(status_code=503, detail=f"Could not enqueue {mode} inference task")
+
+
 # ===== Request/Response Models =====
 
 class SearchVideosRequest(BaseModel):
@@ -119,7 +217,7 @@ class SearchVideosRequest(BaseModel):
 
 class InferenceRequest(BaseModel):
     video_id: str
-    pipeline: str = "local"  # 'local' hoặc 'colab'
+    mode: str | None = None
 
 
 # ===== Health & Status Endpoints =====
@@ -136,7 +234,9 @@ async def health_check():
     
     return {
         "status": "healthy",
-        "mode": os.environ.get("MODEL_MODE", "ultra_light"),
+        "mode": os.environ.get("MODEL_MODE", DEFAULT_MODE),
+        "default_mode": os.environ.get("MODEL_MODE", DEFAULT_MODE),
+        "available_modes": list(VALID_MODES),
         "database": db_status,
     }
 
@@ -147,9 +247,10 @@ async def get_statistics():
     try:
         stats = db.get_statistics()
         
-        # Note: Inference queue is now in Kafka, not easily queryable
-        # Use Kafka admin API if needed, or remove this metric
-        stats["inference_queue_length"] = None  # Kafka doesn't provide easy queue length
+        stats["inference_queue_length"] = sum(
+            count for key, count in stats.get("inference_jobs", {}).items()
+            if key.endswith(":pending")
+        )
         
         return stats
     except Exception as e:
@@ -205,7 +306,7 @@ async def get_search_results(dag_run_id: str):
     try:
         # Query database for cached results (cross-container via PostgreSQL)
         results = queue.get_search_results(dag_run_id)
-        if results:
+        if results is not None:
             return {"status": "completed", "videos": results}
         
         return {"status": "pending", "message": "Search still in progress"}
@@ -219,7 +320,7 @@ async def get_search_results(dag_run_id: str):
 class InferenceBatchRequest(BaseModel):
     """Request for batch inference on multiple videos."""
     videos: list  # List of video dicts from search results
-    pipeline: str = "local"
+    mode: str | None = None
 
 
 @router.post("/api/inference/batch")
@@ -238,11 +339,12 @@ async def run_inference_batch(request: InferenceBatchRequest):
     """
     try:
         videos = request.videos
-        mode = "ultra_light" if request.pipeline == "local" else "balanced"
+        mode = normalize_inference_mode(request.mode)
         
         existing_predictions = []
         need_processing = []
         need_inference = []  # Videos already preprocessed, just need inference
+        should_trigger_inference = False
         
         for video in videos:
             video_url = video.get("videoUrl", "")
@@ -283,19 +385,19 @@ async def run_inference_batch(request: InferenceBatchRequest):
                     else:
                         # Has video but no prediction - check if preprocessed
                         samples = db.execute(
-                            "SELECT sample_id FROM training_samples_v2 WHERE video_id = %s AND split = 'inference'",
+                            "SELECT sample_id FROM samples WHERE video_id = %s AND split = 'inference'",
                             (video_url,),
                             fetch=True
                         ) or []
                         
                         if samples:
-                            # Video already preprocessed - just needs inference
-                            # Mark as pending_inference (ingestion DAG will trigger inference)
-                            current_status = existing_video.get('status_preprocess', '')
-                            if current_status != 'pending_inference':
-                                db.update_video_status(video_url, 'pending_inference')
-                                logger.info(f"Marked preprocessed video as pending_inference: {video_url[:50]}...")
-                            
+                            # Video already preprocessed - just needs inference.
+                            # Preserve precomputed MinIO artifacts and only move
+                            # the DB state into the inference-ready queue.
+                            current_status = existing_video.get("status_preprocess")
+                            sample_id = samples[0]["sample_id"]
+                            enqueue_inference_job(video_url, mode, sample_id, "api_batch")
+                            should_trigger_inference = True
                             need_inference.append(video)
                         else:
                             # Has video but no preprocessing - need full processing
@@ -319,9 +421,11 @@ async def run_inference_batch(request: InferenceBatchRequest):
             if result["status"] == "triggered":
                 dag_run_id = result.get("response", {}).get("dag_run_id")
                 logger.info(f"Triggered ingestion for {len(need_processing)} videos: {dag_run_id}")
+            else:
+                raise HTTPException(status_code=503, detail="Could not trigger ingestion DAG")
         
         # If there are preprocessed videos needing inference, trigger inference DAG directly
-        if need_inference:
+        if need_inference and should_trigger_inference:
             logger.info(f"Found {len(need_inference)} preprocessed videos ready for inference")
             # Trigger inference DAG directly for preprocessed videos
             inference_conf = {
@@ -332,6 +436,8 @@ async def run_inference_batch(request: InferenceBatchRequest):
             inference_result = await trigger_airflow_dag("inference_advanced_fusion", inference_conf)
             if inference_result["status"] == "triggered":
                 logger.info(f"Triggered inference DAG for {len(need_inference)} preprocessed videos")
+            else:
+                raise HTTPException(status_code=503, detail=f"Could not trigger {mode} inference DAG")
         
         # Combine all queued video IDs (both new and preprocessed) for frontend polling
         all_queued_ids = [v.get("id") for v in all_queued_videos]
@@ -345,6 +451,8 @@ async def run_inference_batch(request: InferenceBatchRequest):
             "message": f"Found {len(existing_predictions)} cached, {len(need_processing)} new videos, {len(need_inference)} preprocessed videos queued"
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error in batch inference: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -363,22 +471,8 @@ async def run_inference(request: InferenceRequest):
     """
     try:
         video_id_request = request.video_id  # Original ID from frontend (e.g., yt_XXX)
-        mode = "ultra_light" if request.pipeline == "local" else "balanced"
-        
-        # Normalize video_id: convert yt_XXX to full URL for DB lookup
-        video_url_in_db = None  # The actual video_id stored in DB (full URL)
-        
-        if video_id_request.startswith("yt_"):
-            # YouTube video with prefix
-            youtube_id = video_id_request[3:]
-            video_url_in_db = f"https://www.youtube.com/watch?v={youtube_id}"
-        elif video_id_request.startswith("https://"):
-            # Already a full URL (YouTube or TikTok)
-            video_url_in_db = video_id_request
-        else:
-            # Try as-is (could be TikTok ID or other format)
-            # For TikTok, we'd need to construct URL, but for now try direct lookup
-            video_url_in_db = video_id_request
+        mode = normalize_inference_mode(request.mode)
+        video_url_in_db = normalize_video_lookup_id(video_id_request)
         
         # Try to find video in DB with normalized URL
         existing = None
@@ -419,37 +513,54 @@ async def run_inference(request: InferenceRequest):
             
             # Check if has sample_id in database (preprocessed)
             samples = db.execute(
-                "SELECT sample_id FROM training_samples_v2 WHERE video_id = %s AND split = 'inference'",
+                "SELECT sample_id FROM samples WHERE video_id = %s AND split = 'inference'",
                 (video_id,),
                 fetch=True
             ) or []
             
             if samples:
-                # Video has been preprocessed and has sample_id
-                # Check if status is already 'pending_inference' or should be set
-                current_status = existing.get('status_preprocess', '')
-                if current_status != 'pending_inference':
-                    db.update_video_status(video_id, 'pending_inference')
-                    logger.info(f"Marked video as pending_inference: {video_id[:50]}...")
+                # Video has already been preprocessed. Reuse the stored
+                # inference sample instead of sending it back through
+                # preprocessing.
+                current_status = existing.get("status_preprocess")
+                sample_id = samples[0]["sample_id"]
+                enqueue_inference_job(video_id, mode, sample_id, "api_single")
+
+                inference_result = await trigger_airflow_dag(
+                    "inference_advanced_fusion",
+                    {"mode": mode, "batch_size": 1, "source": "api_single"},
+                )
+                if inference_result["status"] != "triggered":
+                    raise HTTPException(status_code=503, detail=f"Could not trigger {mode} inference DAG")
                 
                 return {
-                    "status": "pending_inference",
+                    "status": "pending",
                     "video_id": video_id_request,
-                    "pipeline": request.pipeline,
+                    "mode": mode,
                     "message": "Video is ready for inference. Processing will start soon..."
                 }
             
             # No sample found - video needs preprocessing
-            # Update status to pending_preprocessing (preprocessing DAG will pick it up)
-            current_status = existing.get('status_preprocess', '')
-            if current_status not in ['pending_preprocessing', 'processing']:
-                db.update_video_status(video_id, 'pending_preprocessing')
-                logger.info(f"Marked video as pending_preprocessing: {video_id[:50]}...")
+            # Keep the already ingested raw asset and trigger preprocessing only.
+            current_status = existing.get("status_preprocess")
+            if not (
+                is_preprocess_pending_status(current_status)
+                or is_preprocess_processing_status(current_status)
+            ):
+                db.update_video_status(video_id, STATUS_PENDING)
+                logger.info(f"Marked video as {STATUS_PENDING}: {video_id[:50]}...")
+
+            preprocess_result = await trigger_airflow_dag(
+                "video_preprocessing_pipeline",
+                {"source": "api_single", "trigger_inference": True, "mode": mode},
+            )
+            if preprocess_result["status"] != "triggered":
+                raise HTTPException(status_code=503, detail="Could not trigger preprocessing DAG")
             
             return {
-                "status": "pending_preprocessing",
+                "status": "pending",
                 "video_id": video_id_request,
-                "pipeline": request.pipeline,
+                "mode": mode,
                 "message": "Video is queued for preprocessing. Processing will start soon..."
             }
         else:
@@ -459,35 +570,24 @@ async def run_inference(request: InferenceRequest):
             return {
                 "status": "pending",
                 "video_id": video_id_request,
-                "pipeline": request.pipeline,
+                "mode": mode,
                 "message": "Video is being processed (ingestion/preprocessing). Please wait..."
             }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error queueing inference: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/api/inference/{video_id}")
-async def get_inference_result(video_id: str):
+@router.get("/api/inference/{video_id:path}")
+async def get_inference_result(video_id: str, mode: Optional[str] = None):
     """Get inference result for a video."""
     try:
-        mode = os.environ.get("MODEL_MODE", "ultra_light")
+        mode = normalize_inference_mode(mode)
         video_id_request = video_id
-        
-        # Normalize video_id: convert yt_XXX to full URL for DB lookup (same logic as POST endpoint)
-        video_url_in_db = None
-        
-        if video_id.startswith("yt_"):
-            # YouTube video with prefix
-            youtube_id = video_id[3:]
-            video_url_in_db = f"https://www.youtube.com/watch?v={youtube_id}"
-        elif video_id.startswith("https://"):
-            # Already a full URL (YouTube or TikTok)
-            video_url_in_db = video_id
-        else:
-            # Try as-is (could be TikTok ID or other format)
-            video_url_in_db = video_id
+        video_url_in_db = normalize_video_lookup_id(video_id)
         
         # Try to find video in DB with normalized URL first
         existing = None
@@ -502,57 +602,46 @@ async def get_inference_result(video_id: str):
         
         # Use the correct video_id from DB for prediction lookup
         db_video_id = video_url_in_db if existing else video_id_request
+
+        if existing and existing.get("label"):
+            return {
+                "video_id": video_id_request,
+                "status": "completed",
+                "prediction": existing["label"],
+                "confidence": 1.0,
+                "source": "feature_store",
+                "message": "Label from training data",
+            }
         
         # Try with normalized video_id first
         prediction = db.get_latest_prediction(db_video_id, mode)
-        
+
         # If not found, try with original video_id (for backward compatibility)
         if not prediction and video_url_in_db != video_id:
             prediction = db.get_latest_prediction(video_id, mode)
             if prediction:
                 db_video_id = video_id
-        
-        
+
         if not prediction:
             # No prediction yet - check video status to return appropriate status
             if existing:
-                video_status = existing.get('status_preprocess', 'pending')
-                
-                # If status is 'classified' but no prediction found, try to wait a bit (race condition)
-                # Or return pending_inference to continue polling
-                if video_status == 'classified':
-                    # Video marked as classified but no prediction found - could be race condition
-                    # Try one more time with a small delay, or return pending to keep polling
-                    logger.warning(f"Video {video_id_request} marked as classified but no prediction found - may be race condition")
-                    return {
-                        "video_id": video_id_request,
-                        "status": "pending_inference",
-                        "message": "Prediction may be in progress, please wait"
-                    }
-                elif video_status == 'pending_inference':
-                    return {
-                        "video_id": video_id_request,
-                        "status": "pending_inference",
-                        "message": "Video is queued for inference"
-                    }
-                elif video_status == 'processing':
-                    return {
-                        "video_id": video_id_request,
-                        "status": "processing",
-                        "message": "Video is currently being processed"
-                    }
-                elif video_status == 'pending_preprocessing':
-                    return {
-                        "video_id": video_id_request,
-                        "status": "pending_preprocessing",
-                        "message": "Video is queued for preprocessing"
-                    }
-                else:
-                    return {
-                        "video_id": video_id_request,
-                        "status": video_status if video_status else "pending",
-                        "message": f"Video status: {video_status}" if video_status else "Video status unknown"
-                    }
+                sample_rows = db.execute(
+                    "SELECT 1 FROM samples WHERE video_id = %s AND split = 'inference' LIMIT 1",
+                    (db_video_id,),
+                    fetch=True,
+                ) or []
+                has_inference_sample = bool(sample_rows)
+                response = build_pending_response(
+                    video_id_request,
+                    existing.get("status_preprocess", STATUS_PENDING),
+                    has_inference_sample=has_inference_sample,
+                )
+                job = db.get_inference_job(db_video_id, mode)
+                if job:
+                    response["status"] = job["status"]
+                    response["mode"] = mode
+                    response["message"] = job.get("error") or f"{mode} inference job: {job['status']}"
+                return response
             else:
                 # Video not in DB - likely still being ingested
                 return {
@@ -582,7 +671,7 @@ async def get_inference_result(video_id: str):
 # ===== Training & Ingestion Endpoints =====
 
 @router.post("/api/ingest")
-async def trigger_ingestion(auto_train: bool = True, csv_path: str = None):
+async def trigger_ingestion(auto_train: bool = True, csv_path: str = None, mode: str = DEFAULT_MODE):
     """
     Trigger data ingestion from labels.csv or custom CSV file.
     Triggers Airflow DAG for the actual ingestion.
@@ -591,7 +680,8 @@ async def trigger_ingestion(auto_train: bool = True, csv_path: str = None):
         auto_train: Automatically trigger training after preprocessing
         csv_path: Optional custom CSV file path (relative to data/raw/)
     """
-    conf = {"auto_train": auto_train}
+    mode = normalize_inference_mode(mode)
+    conf = {"auto_train": auto_train, "mode": mode}
     
     # Handle custom CSV path
     if csv_path:
@@ -678,10 +768,11 @@ async def trigger_training(
     mode: str = Form("ultra_light"),
     epochs: int = Form(50),
     fusion_type: str = Form("gated"),
+    skip_precompute_if_cached: str = Form("false"),
 ):
-    """Trigger training pipeline."""
+    """Trigger the Spark-backed training pipeline."""
     # Validate mode
-    valid_modes = ["ultra_light", "balanced"]
+    valid_modes = list(VALID_MODES)
     if mode not in valid_modes:
         raise HTTPException(
             status_code=400,
@@ -689,15 +780,30 @@ async def trigger_training(
         )
 
     # Validate fusion_type
-    valid_fusion_types = ["gated", "attention"]
+    valid_fusion_types = ["gated", "image_only", "text_only", "average"]
     if fusion_type not in valid_fusion_types:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid fusion_type. Must be one of: {valid_fusion_types}",
         )
 
-    conf = {"mode": mode, "fusion_type": fusion_type, "epochs": epochs, "use_pregenerated_samples": True}
-    result = await trigger_airflow_dag("training_advanced_fusion", conf)
+    skip_cached = parse_bool_form(skip_precompute_if_cached, default=False)
+
+    conf = {
+        "mode": mode,
+        "fusion_type": fusion_type,
+        "epochs": epochs,
+        "distributed_backend": "spark",
+        "skip_precompute_if_cached": skip_cached,
+    }
+    job_id = f"train_{mode}_{fusion_type}_{uuid.uuid4().hex}"
+    conf["job_id"] = job_id
+    db.create_training_job(job_id, mode, fusion_type, conf)
+    if not send_training_task(job_id, fusion_type, mode, epochs, conf):
+        db.update_training_job(job_id, "error", error="Kafka enqueue failed")
+        raise HTTPException(status_code=503, detail="Could not enqueue training task")
+
+    result = await trigger_airflow_dag("training_advanced_fusion", {"mode": mode, "job_id": job_id})
 
     if result["status"] == "triggered":
         return {
@@ -705,16 +811,14 @@ async def trigger_training(
             "training_type": "advanced_fusion",
             "fusion_type": fusion_type,
             "mode": mode,
+            "job_id": job_id,
             "epochs": epochs,
+            "distributed_backend": "spark",
+            "skip_precompute_if_cached": skip_cached,
             "message": "Training triggered successfully!",
-            "note": "Check Airflow UI at http://localhost:8080 for progress.",
+            "note": "Check Airflow UI at http://localhost:8081 for progress.",
         }
-    else:
-        return {
-            "status": "scheduled",
-            "message": "Training scheduled (will start within 1 minute)",
-            "error": result.get("error"),
-        }
+    raise HTTPException(status_code=503, detail=f"Could not trigger training DAG: {result.get('error')}")
 
 
 # ===== Model Management Endpoints =====
@@ -744,6 +848,15 @@ async def list_models():
             "models": [],
             "database_status": "unavailable",
         }
+
+
+@router.get("/api/training-jobs/{job_id}")
+async def get_training_job(job_id: str):
+    """Return durable Kafka-backed training job status."""
+    job = db.get_training_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Training job not found")
+    return job
 
 
 @router.get("/api/models/{model_id}/metrics")
@@ -855,30 +968,20 @@ async def get_confusion_matrix_samples(
         model = db.execute(model_query, (model_id,), fetch=True)
         if not model:
             raise HTTPException(status_code=404, detail="Model not found")
-        
-        mode = model[0]['mode']
-        
-        # Get samples from sample_predictions table (stores per-sample predictions from training)
-        query = """
+
+        # Query sample_predictions first. Joining directly with samples and
+        # videos triggers a non-colocated distributed join in Citus.
+        predictions_query = """
             SELECT 
                 sp.sample_id,
-                s.video_id,
                 sp.true_label,
                 sp.predicted_label as pred_label,
                 sp.confidence,
                 sp.p_text,
                 sp.p_img,
                 sp.p_final,
-                sp.split,
-                s.selected_frames,
-                s.selected_chunks,
-                s.augment_idx,
-                v.title,
-                v.transcript,
-                v.filename
+                sp.split
             FROM sample_predictions sp
-            JOIN training_samples_v2 s ON sp.sample_id = s.sample_id
-            JOIN videos v ON s.video_id = v.video_id
             WHERE sp.model_id = %s
               AND sp.true_label = %s
               AND sp.predicted_label = %s
@@ -886,25 +989,52 @@ async def get_confusion_matrix_samples(
             ORDER BY sp.confidence ASC
             LIMIT %s
         """
-        
-        samples = db.execute(query, (model_id, true_label, pred_label, split, limit), fetch=True)
-        
+
+        prediction_rows = db.execute(
+            predictions_query,
+            (model_id, true_label, pred_label, split, limit),
+            fetch=True,
+        ) or []
+
+        metadata_by_sample = {}
+        if prediction_rows:
+            sample_ids = [row['sample_id'] for row in prediction_rows]
+            placeholders = ", ".join(["%s"] * len(sample_ids))
+            metadata_query = f"""
+                SELECT
+                    s.sample_id,
+                    s.video_id,
+                    s.selected_frames,
+                    s.selected_chunks,
+                    s.augment_idx,
+                    vm.filename,
+                    vc.title,
+                    vc.transcript
+                FROM samples s
+                JOIN videos_meta vm ON s.video_id = vm.video_id
+                LEFT JOIN videos_content vc ON s.video_id = vc.video_id
+                WHERE s.sample_id IN ({placeholders})
+            """
+            metadata_rows = db.execute(metadata_query, tuple(sample_ids), fetch=True) or []
+            metadata_by_sample = {row['sample_id']: row for row in metadata_rows}
+
         # Process samples
         result_samples = []
-        for s in samples or []:
+        for row in prediction_rows:
+            metadata = metadata_by_sample.get(row['sample_id'], {})
             result_samples.append({
-                "sample_id": s['sample_id'],
-                "video_id": s['video_id'],
-                "true_label": s['true_label'],
-                "pred_label": s.get('pred_label') or true_label,  # If no prediction yet, assume correct
-                "title": s.get('title') or "",
-                "has_transcript": bool(s.get('transcript')),
-                "transcript_preview": (s.get('transcript') or "")[:200],
-                "augment_idx": s['augment_idx'],
-                "confidence": s.get('confidence'),
-                "p_text": s.get('p_text'),
-                "p_img": s.get('p_img'),
-                "p_final": s.get('p_final'),
+                "sample_id": row['sample_id'],
+                "video_id": metadata.get('video_id'),
+                "true_label": row['true_label'],
+                "pred_label": row.get('pred_label') or true_label,
+                "title": metadata.get('title') or "",
+                "has_transcript": bool(metadata.get('transcript')),
+                "transcript_preview": (metadata.get('transcript') or "")[:200],
+                "augment_idx": metadata.get('augment_idx'),
+                "confidence": row.get('confidence'),
+                "p_text": row.get('p_text'),
+                "p_img": row.get('p_img'),
+                "p_final": row.get('p_final'),
             })
         
         return {
@@ -943,12 +1073,13 @@ async def get_sample_details(sample_id: str):
                 s.selected_chunks,
                 s.augment_idx,
                 s.split,
-                v.title,
-                v.transcript,
-                v.filename,
-                v.storage_path
-            FROM training_samples_v2 s
-            JOIN videos v ON s.video_id = v.video_id
+                vm.filename,
+                vc.title,
+                vc.transcript,
+                vc.storage_path
+            FROM samples s
+            JOIN videos_meta vm ON s.video_id = vm.video_id
+            LEFT JOIN videos_content vc ON s.video_id = vc.video_id
             WHERE s.sample_id = %s
         """
         results = db.execute(query, (sample_id,), fetch=True)
@@ -1057,7 +1188,7 @@ async def get_sample_details(sample_id: str):
             "video_id": video_id,
             "label": sample['label'],
             "title": sample.get('title') or "",
-            "raw_transcript": sample.get('transcript') or "",  # Original from videos table
+            "raw_transcript": sample.get('transcript') or "",  # Original from videos_content
             "augment_idx": sample['augment_idx'],
             "split": sample['split'],
             "frames": frame_urls,
@@ -1089,15 +1220,16 @@ async def get_error_analysis(model_id: int, split: str = "val"):
         
         mode = model[0]['mode']
         
-        # 1. Data quality statistics (from videos table - original data)
+        # 1. Data quality statistics from the distributed video schema
         data_quality_query = """
             SELECT 
                 COUNT(*) as total_videos,
-                SUM(CASE WHEN transcript IS NULL OR transcript = '' THEN 1 ELSE 0 END) as empty_transcript,
-                SUM(CASE WHEN title IS NULL OR title = '' THEN 1 ELSE 0 END) as empty_title,
-                SUM(CASE WHEN transcript IS NOT NULL AND transcript != '' AND title IS NOT NULL AND title != '' THEN 1 ELSE 0 END) as complete_data
-            FROM videos v
-            JOIN training_samples_v2 s ON v.video_id = s.video_id
+                SUM(CASE WHEN vc.transcript IS NULL OR vc.transcript = '' THEN 1 ELSE 0 END) as empty_transcript,
+                SUM(CASE WHEN vc.title IS NULL OR vc.title = '' THEN 1 ELSE 0 END) as empty_title,
+                SUM(CASE WHEN vc.transcript IS NOT NULL AND vc.transcript != '' AND vc.title IS NOT NULL AND vc.title != '' THEN 1 ELSE 0 END) as complete_data
+            FROM samples s
+            JOIN videos_meta vm ON s.video_id = vm.video_id
+            LEFT JOIN videos_content vc ON s.video_id = vc.video_id
             WHERE s.split = %s AND s.label IS NOT NULL
         """
         quality_stats = db.execute(data_quality_query, (split,), fetch=True)
@@ -1109,10 +1241,11 @@ async def get_error_analysis(model_id: int, split: str = "val"):
                 s.label,
                 COUNT(DISTINCT s.video_id) as video_count,
                 COUNT(*) as sample_count,
-                SUM(CASE WHEN v.transcript IS NULL OR v.transcript = '' THEN 1 ELSE 0 END) as empty_transcript,
-                AVG(LENGTH(v.transcript)) as avg_transcript_length
-            FROM training_samples_v2 s
-            JOIN videos v ON s.video_id = v.video_id
+                SUM(CASE WHEN vc.transcript IS NULL OR vc.transcript = '' THEN 1 ELSE 0 END) as empty_transcript,
+                AVG(LENGTH(vc.transcript)) as avg_transcript_length
+            FROM samples s
+            JOIN videos_meta vm ON s.video_id = vm.video_id
+            LEFT JOIN videos_content vc ON s.video_id = vc.video_id
             WHERE s.split = %s AND s.label IS NOT NULL
             GROUP BY s.label
             ORDER BY s.label
@@ -1123,32 +1256,33 @@ async def get_error_analysis(model_id: int, split: str = "val"):
         confidence_query = """
             SELECT 
                 p.y_pred,
-                v.label as true_label,
+                vm.label as true_label,
                 AVG(p.confidence) as avg_confidence,
                 MIN(p.confidence) as min_confidence,
                 MAX(p.confidence) as max_confidence,
                 COUNT(*) as count
             FROM predictions p
-            JOIN videos v ON p.video_id = v.video_id
-            WHERE p.mode = %s AND v.label IS NOT NULL
-            GROUP BY p.y_pred, v.label
-            ORDER BY p.y_pred, v.label
+            JOIN videos_meta vm ON p.video_id = vm.video_id
+            WHERE p.mode = %s AND vm.label IS NOT NULL
+            GROUP BY p.y_pred, vm.label
+            ORDER BY p.y_pred, vm.label
         """
         confidence_stats = db.execute(confidence_query, (mode,), fetch=True) or []
         
         # 4. Misclassification patterns
         misclass_query = """
             SELECT 
-                v.label as true_label,
+                vm.label as true_label,
                 p.y_pred as pred_label,
                 COUNT(*) as count,
                 AVG(p.confidence) as avg_confidence,
-                AVG(LENGTH(v.transcript)) as avg_transcript_length,
-                SUM(CASE WHEN v.transcript IS NULL OR v.transcript = '' THEN 1 ELSE 0 END) as no_transcript_count
+                AVG(LENGTH(vc.transcript)) as avg_transcript_length,
+                SUM(CASE WHEN vc.transcript IS NULL OR vc.transcript = '' THEN 1 ELSE 0 END) as no_transcript_count
             FROM predictions p
-            JOIN videos v ON p.video_id = v.video_id
-            WHERE p.mode = %s AND v.label IS NOT NULL AND v.label != p.y_pred
-            GROUP BY v.label, p.y_pred
+            JOIN videos_meta vm ON p.video_id = vm.video_id
+            LEFT JOIN videos_content vc ON p.video_id = vc.video_id
+            WHERE p.mode = %s AND vm.label IS NOT NULL AND vm.label != p.y_pred
+            GROUP BY vm.label, p.y_pred
             ORDER BY count DESC
         """
         misclass_stats = db.execute(misclass_query, (mode,), fetch=True) or []
@@ -1156,7 +1290,7 @@ async def get_error_analysis(model_id: int, split: str = "val"):
         # 5. Modality contribution analysis (from p_text and p_img)
         modality_query = """
             SELECT 
-                v.label as true_label,
+                vm.label as true_label,
                 p.y_pred,
                 AVG(
                     CASE 
@@ -1167,9 +1301,9 @@ async def get_error_analysis(model_id: int, split: str = "val"):
                 ) as text_vs_image_diff,
                 COUNT(*) as count
             FROM predictions p
-            JOIN videos v ON p.video_id = v.video_id
-            WHERE p.mode = %s AND v.label IS NOT NULL
-            GROUP BY v.label, p.y_pred
+            JOIN videos_meta vm ON p.video_id = vm.video_id
+            WHERE p.mode = %s AND vm.label IS NOT NULL
+            GROUP BY vm.label, p.y_pred
         """
         # Skip modality analysis if structure is different
         modality_stats = []
@@ -1182,16 +1316,17 @@ async def get_error_analysis(model_id: int, split: str = "val"):
         error_by_quality_query = """
             SELECT 
                 CASE 
-                    WHEN v.transcript IS NULL OR v.transcript = '' THEN 'no_transcript'
-                    WHEN LENGTH(v.transcript) < 50 THEN 'short_transcript'
+                    WHEN vc.transcript IS NULL OR vc.transcript = '' THEN 'no_transcript'
+                    WHEN LENGTH(vc.transcript) < 50 THEN 'short_transcript'
                     ELSE 'normal_transcript'
                 END as transcript_quality,
                 COUNT(*) as total,
-                SUM(CASE WHEN v.label = p.y_pred THEN 1 ELSE 0 END) as correct,
-                SUM(CASE WHEN v.label != p.y_pred THEN 1 ELSE 0 END) as incorrect
+                SUM(CASE WHEN vm.label = p.y_pred THEN 1 ELSE 0 END) as correct,
+                SUM(CASE WHEN vm.label != p.y_pred THEN 1 ELSE 0 END) as incorrect
             FROM predictions p
-            JOIN videos v ON p.video_id = v.video_id
-            WHERE p.mode = %s AND v.label IS NOT NULL
+            JOIN videos_meta vm ON p.video_id = vm.video_id
+            LEFT JOIN videos_content vc ON p.video_id = vc.video_id
+            WHERE p.mode = %s AND vm.label IS NOT NULL
             GROUP BY transcript_quality
         """
         quality_error_stats = db.execute(error_by_quality_query, (mode,), fetch=True) or []
@@ -1348,8 +1483,6 @@ async def get_gate_weights_analysis(model_id: int, split: str = "val"):
         
         model_info = model_result[0]
         mode = model_info['mode']
-        metrics = model_info.get('metrics') or {}
-        
         # Check if this is a gated fusion model
         if 'gated' not in (model_info.get('model_type') or ''):
             return {
@@ -1358,8 +1491,7 @@ async def get_gate_weights_analysis(model_id: int, split: str = "val"):
                 "model_type": model_info.get('model_type')
             }
         
-        # Get gate weights from metrics
-        gate_weights_data = metrics.get('gate_weights')
+        gate_weights_data = db.get_gate_weights(model_id)
         
         if not gate_weights_data:
             return {
@@ -1420,17 +1552,10 @@ async def get_gate_weights_analysis(model_id: int, split: str = "val"):
 async def get_fusion_config():
     """Get fusion configuration for all modes."""
     try:
-        query = """
-            SELECT mode, config, updated_at
-            FROM fusion_config
-        """
-        rows = db.execute(query, fetch=True)
-
-        config = {}
-        for row in rows or []:
-            config[row["mode"]] = row["config"]
-
-        return config
+        return {
+            "ultra_light": db.get_fusion_config("ultra_light"),
+            "balanced": db.get_fusion_config("balanced"),
+        }
     except Exception as e:
         logger.warning(f"Database unavailable for fusion config: {e}")
         return {

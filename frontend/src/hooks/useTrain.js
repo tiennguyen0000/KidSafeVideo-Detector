@@ -1,27 +1,53 @@
-import { useState, useEffect, useCallback } from 'react';
-import { triggerTraining, listModels, getFusionConfig } from '../api';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { triggerTraining, getTrainingJob, listModels, getFusionConfig } from '../api';
 
 /**
  * Pipeline configurations
  */
 export const PIPELINES = {
-    local: {
-        id: 'local',
-        name: 'Local (Ultra-Light)',
+    gated: {
+        id: 'gated',
+        name: 'Gated Fusion',
         mode: 'ultra_light',
         fusionType: 'gated',
+        modelType: 'fusion_gated',
         models: ['EfficientNet-B0', 'SentenceBERT Tiny'],
         fusion: 'GMU (Gated Multimodal Unit)',
-        description: 'Chạy trên CPU, nhanh hơn, phù hợp máy 16GB RAM',
+        description: 'Mô hình đa phương thức chính trong báo cáo, học trọng số giữa ảnh và transcript',
+        tone: 'success',
     },
-    colab: {
-        id: 'colab',
-        name: 'Colab (Balanced)',
-        mode: 'balanced',
-        fusionType: 'attention',
-        models: ['ResNet50', 'PhoBERT'],
-        fusion: 'Attention Fusion',
-        description: 'Chính xác hơn, cần GPU',
+    imageOnly: {
+        id: 'imageOnly',
+        name: 'Baseline: Image Only',
+        mode: 'ultra_light',
+        fusionType: 'image_only',
+        modelType: 'baseline_image_only',
+        models: ['EfficientNet-B0'],
+        fusion: 'Image-only classifier',
+        description: 'Baseline chỉ dùng frame để so sánh với fusion đa phương thức',
+        tone: 'baseline',
+    },
+    textOnly: {
+        id: 'textOnly',
+        name: 'Baseline: Text Only',
+        mode: 'ultra_light',
+        fusionType: 'text_only',
+        modelType: 'baseline_text_only',
+        models: ['SentenceBERT Tiny'],
+        fusion: 'Text-only classifier',
+        description: 'Baseline chỉ dùng transcript để đo đóng góp của nhánh văn bản',
+        tone: 'baseline',
+    },
+    averageFusion: {
+        id: 'averageFusion',
+        name: 'Baseline: Average Fusion',
+        mode: 'ultra_light',
+        fusionType: 'average',
+        modelType: 'baseline_average',
+        models: ['EfficientNet-B0', 'SentenceBERT Tiny'],
+        fusion: 'Fixed 50/50 Average Fusion',
+        description: 'Baseline fusion cố định để so sánh với gated fusion học được trọng số',
+        tone: 'baseline',
     },
 };
 
@@ -30,8 +56,10 @@ export const PIPELINES = {
  * Handles pipeline selection, training trigger, model history
  */
 export function useTrain() {
-    const [pipeline, setPipeline] = useState('local');
+    const [pipeline, setPipeline] = useState('gated');
+    const [mode, setMode] = useState('ultra_light');
     const [epochs, setEpochs] = useState(20);
+    const [skipPrecomputeIfCached, setSkipPrecomputeIfCached] = useState(true);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(null);
     const [result, setResult] = useState(null);
@@ -43,6 +71,11 @@ export function useTrain() {
 
     // Fusion config
     const [fusionConfig, setFusionConfig] = useState({});
+    const trainingPollRef = useRef(null);
+
+    useEffect(() => () => {
+        if (trainingPollRef.current) clearInterval(trainingPollRef.current);
+    }, []);
 
     /**
      * Load models and fusion config
@@ -82,15 +115,37 @@ export function useTrain() {
 
         try {
             const response = await triggerTraining(
-                pipelineConfig.mode,
+                mode,
                 epochs,
-                pipelineConfig.fusionType
+                pipelineConfig.fusionType,
+                {
+                    skipPrecomputeIfCached,
+                },
             );
             setResult(response);
-            setStatus('done');
+            setStatus('training');
 
-            // Reload models after training
-            await loadData();
+            trainingPollRef.current = setInterval(async () => {
+                try {
+                    const job = await getTrainingJob(response.job_id);
+                    setResult(job);
+                    if (job.status === 'completed') {
+                        clearInterval(trainingPollRef.current);
+                        trainingPollRef.current = null;
+                        setStatus('done');
+                        setLoading(false);
+                        await loadData();
+                    } else if (job.status === 'error') {
+                        clearInterval(trainingPollRef.current);
+                        trainingPollRef.current = null;
+                        setStatus('error');
+                        setError(job.error || 'Training failed');
+                        setLoading(false);
+                    }
+                } catch (pollError) {
+                    setError(pollError.message);
+                }
+            }, 5000);
 
             return response;
         } catch (err) {
@@ -98,18 +153,29 @@ export function useTrain() {
             setStatus('error');
             throw err;
         } finally {
-            setLoading(false);
+            if (!trainingPollRef.current) {
+                setLoading(false);
+            }
         }
-    }, [pipeline, epochs, loadData]);
+    }, [
+        pipeline,
+        mode,
+        epochs,
+        skipPrecomputeIfCached,
+        loadData,
+    ]);
 
     /**
      * Get models for a specific pipeline
      */
     const getModelsByPipeline = useCallback((pipelineId) => {
-        const mode = PIPELINES[pipelineId]?.mode;
-        if (!mode) return [];
-        return models.filter(m => m.mode === mode);
-    }, [models]);
+        const pipelineConfig = PIPELINES[pipelineId];
+        if (!pipelineConfig) return [];
+        return models.filter((model) => (
+            model.mode === mode &&
+            (!pipelineConfig.modelType || model.model_type === pipelineConfig.modelType)
+        ));
+    }, [models, mode]);
 
     /**
      * Get active model for a pipeline
@@ -122,10 +188,9 @@ export function useTrain() {
     /**
      * Get fusion config for a pipeline
      */
-    const getFusionConfigByPipeline = useCallback((pipelineId) => {
-        const mode = PIPELINES[pipelineId]?.mode;
+    const getFusionConfigByPipeline = useCallback(() => {
         return fusionConfig[mode] || {};
-    }, [fusionConfig]);
+    }, [fusionConfig, mode]);
 
     /**
      * Reset training state
@@ -141,8 +206,12 @@ export function useTrain() {
         // Pipeline settings
         pipeline,
         setPipeline,
+        mode,
+        setMode,
         epochs,
         setEpochs,
+        skipPrecomputeIfCached,
+        setSkipPrecomputeIfCached,
         pipelineConfig: PIPELINES[pipeline],
 
         // Training state

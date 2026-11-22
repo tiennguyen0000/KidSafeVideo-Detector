@@ -240,6 +240,9 @@ def _train_with_head(**context):
     num_heads = int(conf.get('num_heads', 4))
     num_layers = int(conf.get('num_layers', 1))
     skip_precompute_if_cached = parse_bool(conf.get('skip_precompute_if_cached'), default=False)
+    use_audio = parse_bool(conf.get('use_audio'), default=False)
+    if use_audio and (fusion_type != 'gated' or mode != 'ultra_light'):
+        raise ValueError("use_audio is only supported for fusion_type='gated' in ultra_light mode")
     distributed_backend = conf.get('distributed_backend', 'spark')
     if distributed_backend != 'spark':
         raise ValueError("Spark is the only supported training backend")
@@ -265,6 +268,7 @@ def _train_with_head(**context):
     logger.info("Device: %s", device)
     logger.info("Distributed backend: %s", distributed_backend)
     logger.info("Skip precompute if cached: %s", skip_precompute_if_cached)
+    logger.info("Audio modality: %s", use_audio)
     logger.info("=" * 80)
 
     try:
@@ -282,6 +286,7 @@ def _train_with_head(**context):
             num_layers=num_layers,
             distributed_backend=distributed_backend,
             skip_precompute_if_cached=skip_precompute_if_cached,
+            use_audio=use_audio,
         )
         db.update_training_job(conf['job_id'], 'processing', model_id=model_id)
         logger.info("Training completed for fusion_type=%s", fusion_type)

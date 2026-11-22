@@ -642,20 +642,16 @@ def extract_frames(**context):
             
             logger.info(f"  Total frames: {total_frames}")
             
-            # Extract ALL frames to temp dir
+            # Extract the frame pool: 1 fps, or all native frames for videos
+            # shorter than NUM_FRAME_SEGMENTS seconds (avoids black padding frames).
             with tempfile.TemporaryDirectory() as temp_dir:
-                extract_cmd = [
-                    'ffmpeg', '-y', '-i', temp_path,
-                    '-vf', f'fps=1,scale={frame_width}:{frame_height}',
-                    '-q:v', '2',
-                    f'{temp_dir}/frame_%04d.jpg'
-                ]
-                subprocess.run(extract_cmd, capture_output=True)
-                
-                extracted_frames = sorted(glob.glob(f'{temp_dir}/frame_*.jpg'))
+                from common.data.frame_sampling import extract_frame_pool
+                extracted_frames, pool_source = extract_frame_pool(
+                    temp_path, temp_dir, frame_width, frame_height, NUM_FRAME_SEGMENTS
+                )
                 num_extracted = len(extracted_frames)
                 
-                logger.info(f"  Extracted {num_extracted} frames")
+                logger.info(f"  Extracted {num_extracted} frames ({pool_source})")
                 
                 # For each sample, select random frames
                 for sample in samples:
@@ -1013,6 +1009,51 @@ def extract_transcript(**context):
     return processed
 
 
+def extract_audio_embeddings(**context):
+    """
+    Compute per-video audio embeddings (PANNs CNN14) for all planned videos.
+
+    Stored once per video in MinIO (embeddings_audio/cnn14/), shared by every
+    sample of the video. Used only by image+text+audio models. Failures are
+    logged but do not fail the DAG: training and inference compute a missing
+    audio embedding on demand.
+    """
+    logger.info("=" * 80)
+    logger.info("EXTRACTING AUDIO EMBEDDINGS")
+    logger.info("=" * 80)
+
+    if not config.get('models.ultra_light.audio_encoder'):
+        logger.info("Audio encoder not configured (models.ultra_light.audio_encoder); skipping")
+        return 0
+
+    train_plan = context['task_instance'].xcom_pull(task_ids='pre_augmentation_sample', key='sample_plan') or []
+    infer_plan = context['task_instance'].xcom_pull(task_ids='create_inference_plan', key='sample_plan') or []
+    video_ids = list(dict.fromkeys(s['video_id'] for s in train_plan + infer_plan))
+    if not video_ids:
+        logger.info("No videos")
+        return 0
+
+    from common.data.audio_embedding import ensure_audio_embedding
+
+    done, failed = 0, 0
+    for i, video_id in enumerate(video_ids, 1):
+        try:
+            if ensure_audio_embedding(video_id):
+                done += 1
+            else:
+                failed += 1
+                logger.warning(f"  ⚠️ No audio embedding for {video_id[:50]}")
+        except Exception as e:
+            failed += 1
+            logger.warning(f"  ⚠️ Audio embedding failed for {video_id[:50]}: {e}")
+        if i % 25 == 0:
+            logger.info(f"  audio {i}/{len(video_ids)}")
+
+    logger.info(f"Audio embeddings: {done} ready, {failed} failed (of {len(video_ids)} videos)")
+    context['task_instance'].xcom_push(key='audio_ready', value=done)
+    return done
+
+
 def create_training_samples(**context):
     """Create training sample records in database (train/val/test only)."""
     logger.info("=" * 80)
@@ -1339,6 +1380,12 @@ with DAG(
         python_callable=extract_transcript,
         trigger_rule='none_failed_min_one_success',
     )
+
+    task_extract_audio = PythonOperator(
+        task_id='extract_audio_embeddings',
+        python_callable=extract_audio_embeddings,
+        trigger_rule='none_failed_min_one_success',
+    )
     
     # ========================================================================
     # SAMPLE CREATION TASKS
@@ -1394,10 +1441,11 @@ with DAG(
     # Planning → shared extraction (runs after EITHER plan completes)
     [task_augment, task_inference_plan] >> task_extract_frames
     [task_augment, task_inference_plan] >> task_extract_transcript
+    [task_augment, task_inference_plan] >> task_extract_audio
     
     # Extraction → create both sample types (tasks no-op if their input set is empty)
-    [task_extract_frames, task_extract_transcript] >> task_create_train
-    [task_extract_frames, task_extract_transcript] >> task_create_infer
+    [task_extract_frames, task_extract_transcript, task_extract_audio] >> task_create_train
+    [task_extract_frames, task_extract_transcript, task_extract_audio] >> task_create_infer
 
     # Inference path: create → trigger → finalize
     task_create_infer >> task_trigger_infer >> task_finalize

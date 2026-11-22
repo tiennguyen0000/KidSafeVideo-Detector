@@ -769,8 +769,12 @@ async def trigger_training(
     epochs: int = Form(50),
     fusion_type: str = Form("gated"),
     skip_precompute_if_cached: str = Form("false"),
+    use_audio: str = Form("false"),
 ):
-    """Trigger the Spark-backed training pipeline."""
+    """Trigger the Spark-backed training pipeline.
+
+    use_audio=true trains the image + text + audio gated model (ultra_light, gated only).
+    """
     # Validate mode
     valid_modes = list(VALID_MODES)
     if mode not in valid_modes:
@@ -788,6 +792,12 @@ async def trigger_training(
         )
 
     skip_cached = parse_bool_form(skip_precompute_if_cached, default=False)
+    with_audio = parse_bool_form(use_audio, default=False)
+    if with_audio and (mode != "ultra_light" or fusion_type != "gated"):
+        raise HTTPException(
+            status_code=400,
+            detail="use_audio is only supported for mode=ultra_light with fusion_type=gated",
+        )
 
     conf = {
         "mode": mode,
@@ -795,8 +805,9 @@ async def trigger_training(
         "epochs": epochs,
         "distributed_backend": "spark",
         "skip_precompute_if_cached": skip_cached,
+        "use_audio": with_audio,
     }
-    job_id = f"train_{mode}_{fusion_type}_{uuid.uuid4().hex}"
+    job_id = f"train_{mode}_{fusion_type}{'_av' if with_audio else ''}_{uuid.uuid4().hex}"
     conf["job_id"] = job_id
     db.create_training_job(job_id, mode, fusion_type, conf)
     if not send_training_task(job_id, fusion_type, mode, epochs, conf):
@@ -815,6 +826,7 @@ async def trigger_training(
             "epochs": epochs,
             "distributed_backend": "spark",
             "skip_precompute_if_cached": skip_cached,
+            "use_audio": with_audio,
             "message": "Training triggered successfully!",
             "note": "Check Airflow UI at http://localhost:8081 for progress.",
         }

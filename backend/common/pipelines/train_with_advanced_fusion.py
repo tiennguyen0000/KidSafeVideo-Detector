@@ -43,6 +43,7 @@ from common.models.text_encoder import get_text_encoder
 from common.models.image_encoder import get_image_encoder
 from common.models.advanced_fusion import (
     GatedFusionClassifier,
+    MultiModalGatedFusionClassifier,
     compute_classification_loss, LABELS, NUM_CLASSES
 )
 from common.models.baseline_fusion import (
@@ -62,6 +63,18 @@ IDX_TO_LABEL = {idx: label for label, idx in LABEL_TO_IDX.items()}
 
 NUM_FRAMES = 16      # Matches preprocessing
 NUM_CHUNKS = 5       # Matches preprocessing
+NUM_AUDIO_SEGMENTS = 16  # Matches common/data/audio_embedding.py
+D_AUDIO_DEFAULT = 2048   # PANNs CNN14 embedding size
+AUDIO_MODES = {'ultra_light'}  # Modes for which the audio branch is supported
+
+
+def model_modalities(training_config: Dict | None) -> List[str]:
+    """Modalities of a registered model. Models trained before audio support have none stored."""
+    tc = training_config or {}
+    mods = tc.get('modalities')
+    if mods:
+        return list(mods)
+    return ['img', 'txt', 'aud'] if tc.get('use_audio') else ['img', 'txt']
 
 FUSION_TYPE_TO_MODEL_TYPE = {
     'gated': 'fusion_gated',
@@ -776,18 +789,28 @@ class PrecomputedDataset(Dataset):
     This prevents OOM errors with large datasets.
     """
     
-    def __init__(self, cache_dir: str, samples: List[Dict], d_img: int, d_txt: int):
+    def __init__(self, cache_dir: str, samples: List[Dict], d_img: int, d_txt: int,
+                 use_audio: bool = False, d_aud: int = D_AUDIO_DEFAULT, audio_dir: str = None):
         """
         Args:
             cache_dir: Directory containing cached embeddings
             samples: List of sample metadata with 'sample_id', 'label'
             d_img: Image embedding dimension
             d_txt: Text embedding dimension
+            use_audio: Also return per-video audio embeddings ('aud_embs')
+            d_aud: Audio embedding dimension
+            audio_dir: Local audio cache dir (default: common.data.audio_embedding.LOCAL_AUDIO_DIR)
         """
         self.cache_dir = cache_dir
         self.samples = samples
         self.d_img = d_img
         self.d_txt = d_txt
+        self.use_audio = use_audio
+        self.d_aud = d_aud
+        self.audio_dir = audio_dir
+        if use_audio and audio_dir is None:
+            from common.data.audio_embedding import LOCAL_AUDIO_DIR
+            self.audio_dir = LOCAL_AUDIO_DIR
         
     def __len__(self):
         return len(self.samples)
@@ -808,7 +831,7 @@ class PrecomputedDataset(Dataset):
             img_embs = torch.zeros(NUM_FRAMES, self.d_img)
             txt_embs = torch.zeros(NUM_CHUNKS, self.d_txt)
         
-        return {
+        item = {
             'sample_id': sample_id,
             'video_id': s['video_id'],
             'img_embs': img_embs,
@@ -816,6 +839,11 @@ class PrecomputedDataset(Dataset):
             'label': s['label'],
             'y': LABEL_TO_IDX.get(s['label'], 0)
         }
+        if self.use_audio:
+            from common.data.audio_embedding import load_audio_tensor
+            aud = load_audio_tensor(s['video_id'], self.audio_dir)
+            item['aud_embs'] = aud if aud is not None else torch.zeros(NUM_AUDIO_SEGMENTS, self.d_aud)
+        return item
 
 
 def _check_and_invalidate_stale_cache(mode: str, d_img: int, d_txt: int, cache_dir: str) -> bool:
@@ -1045,6 +1073,24 @@ def precompute_embeddings(
     
 
 
+def _sync_audio_for(samples: List[Dict]) -> Dict[str, int]:
+    """Make the per-video audio embeddings of these samples available locally.
+
+    Downloads from MinIO (embeddings_audio/cnn14/) and computes missing ones with
+    CNN14. Image/text caches are not touched.
+    """
+    from common.data.audio_embedding import sync_audio_embeddings
+
+    print_header("SYNCING AUDIO EMBEDDINGS")
+    video_ids = list(dict.fromkeys(s['video_id'] for s in samples))
+    stats = sync_audio_embeddings(video_ids)
+    print(f"  Videos: {stats['videos']} | local: {stats['already_local']} | "
+          f"downloaded: {stats['downloaded']} | computed: {stats['computed']} | missing: {stats['missing']}")
+    if stats['missing']:
+        print(f"  ⚠️ {stats['missing']} videos have no audio embedding; zeros will be used for them")
+    return stats
+
+
 def _load_sample_modalities(sample_id: str) -> tuple:
     """Load raw modalities for a sample from object storage."""
     frames = []
@@ -1099,13 +1145,20 @@ class VideoClassifierWithAttnPool(nn.Module):
                  d_fused: int = 256, dropout: float = 0.3, 
                  num_heads: int = 4, num_layers: int = 1,
                  use_multihead_pool: bool = False,
-                 fusion_type: str = 'gated'):
+                 fusion_type: str = 'gated',
+                 use_audio: bool = False,
+                 d_aud: int = D_AUDIO_DEFAULT):
         super().__init__()
         
         self.d_img = d_img
         self.d_txt = d_txt
         self.use_multihead_pool = use_multihead_pool
         self.fusion_type = normalize_fusion_type(fusion_type)
+        self.use_audio = bool(use_audio)
+        self.d_aud = d_aud
+        self.modalities = ['img', 'txt', 'aud'] if self.use_audio else ['img', 'txt']
+        if self.use_audio and (self.fusion_type != 'gated' or use_multihead_pool):
+            raise ValueError("Audio is only supported with fusion_type='gated' and simple attention pooling")
         
         # Attention pooling layers (TRAINABLE)
         # Use MultiHead for high-dimensional embeddings (balanced mode)
@@ -1124,7 +1177,17 @@ class VideoClassifierWithAttnPool(nn.Module):
         
         # Pluggable trainable classifier head. Baselines keep the same forward
         # signature so the training/evaluation code remains shared.
-        if self.fusion_type == 'gated':
+        if self.use_audio:
+            # Image + text + audio: N-modality gated fusion (validated with 5-fold CV).
+            self.aud_attn_pool = AttentionPooling(d_aud)
+            self.fusion = MultiModalGatedFusionClassifier(
+                dims={'img': d_img, 'txt': d_txt, 'aud': d_aud},
+                modalities=('img', 'txt', 'aud'),
+                d_fused=d_fused,
+                num_classes=NUM_CLASSES,
+                dropout=dropout,
+            )
+        elif self.fusion_type == 'gated':
             self.fusion = GatedFusionClassifier(
                 d_img=d_img,
                 d_txt=d_txt,
@@ -1166,23 +1229,32 @@ class VideoClassifierWithAttnPool(nn.Module):
                 return h
         return 1
     
-    def forward(self, img_embs: torch.Tensor, txt_embs: torch.Tensor) -> torch.Tensor:
+    def pool(self, img_embs: torch.Tensor, txt_embs: torch.Tensor,
+             aud_embs: torch.Tensor = None) -> tuple:
+        """Attention-pool every modality used by this model (order = self.modalities)."""
+        pooled = [self.img_attn_pool(img_embs), self.txt_attn_pool(txt_embs)]
+        if self.use_audio:
+            if aud_embs is None:
+                raise ValueError("This model uses audio: aud_embs (batch, 16, d_aud) is required")
+            pooled.append(self.aud_attn_pool(aud_embs))
+        return tuple(pooled)
+
+    def forward(self, img_embs: torch.Tensor, txt_embs: torch.Tensor,
+                aud_embs: torch.Tensor = None) -> torch.Tensor:
         """
         Forward pass with pre-computed embeddings.
         
         Args:
             img_embs: (batch, 16, d_img) - pre-computed frame embeddings
             txt_embs: (batch, 5, d_txt)  - pre-computed chunk embeddings
+            aud_embs: (batch, 16, d_aud) - pre-computed audio segment embeddings
+                      (required only when the model was built with use_audio=True)
         
         Returns:
             logits: (batch, num_classes)
         """
-        # Attention pool
-        img_pooled = self.img_attn_pool(img_embs)  # (batch, d_img)
-        txt_pooled = self.txt_attn_pool(txt_embs)  # (batch, d_txt)
-        
         # Fusion/baseline head. Baseline heads ignore the unused modality.
-        logits, _ = self.fusion(img_pooled, txt_pooled)
+        logits, _ = self.fusion(*self.pool(img_embs, txt_embs, aud_embs))
         return logits
 
 
@@ -1190,7 +1262,7 @@ class VideoClassifierWithAttnPool(nn.Module):
 # TRAINING
 # ============================================================================
 def collate_fn(batch):
-    return {
+    out = {
         'sample_id': [b['sample_id'] for b in batch],
         'video_id': [b['video_id'] for b in batch],
         'img_embs': torch.stack([b['img_embs'] for b in batch]),  # (batch, 16, d_img)
@@ -1198,6 +1270,15 @@ def collate_fn(batch):
         'label': [b['label'] for b in batch],
         'y': torch.tensor([b['y'] for b in batch])
     }
+    if 'aud_embs' in batch[0]:
+        out['aud_embs'] = torch.stack([b['aud_embs'] for b in batch])  # (batch, 16, d_aud)
+    return out
+
+
+def _batch_audio(batch, device):
+    """Audio tensor of a collated batch on device, or None when the batch has no audio."""
+    aud = batch.get('aud_embs')
+    return aud.to(device) if aud is not None else None
 
 
 def run_epoch(model, loader, optimizer, device, training: bool, 
@@ -1221,18 +1302,20 @@ def run_epoch(model, loader, optimizer, device, training: bool,
     for batch in loader:
         img_embs = batch['img_embs'].to(device)  # Pre-computed!
         txt_embs = batch['txt_embs'].to(device)  # Pre-computed!
+        aud_embs = _batch_audio(batch, device)   # None for image+text models
         y = batch['y'].to(device)
         
         if training:
-            # Apply Mixup augmentation (embedding-level)
-            if use_mixup and np.random.random() > 0.3:  # 70% chance to apply mixup
+            # Apply Mixup augmentation (embedding-level). Balanced mode only; audio
+            # models are ultra_light only, so mixup never sees audio.
+            if use_mixup and aud_embs is None and np.random.random() > 0.3:  # 70% chance to apply mixup
                 mixed_img, mixed_txt, y_a, y_b, lam = mixup_embeddings(
                     img_embs, txt_embs, y, alpha=mixup_alpha
                 )
                 logits = model(mixed_img, mixed_txt)
                 loss = mixup_criterion(logits, y_a, y_b, lam, label_smoothing)
             else:
-                logits = model(img_embs, txt_embs)
+                logits = model(img_embs, txt_embs, aud_embs)
                 loss_dict = compute_classification_loss(
                     logits, y, 
                     use_focal_loss=True, 
@@ -1249,7 +1332,7 @@ def run_epoch(model, loader, optimizer, device, training: bool,
             total_loss += loss.item() * len(y)
         else:
             with torch.no_grad():
-                logits = model(img_embs, txt_embs)
+                logits = model(img_embs, txt_embs, aud_embs)
                 loss_dict = compute_classification_loss(
                     logits, y, 
                     use_focal_loss=True, 
@@ -1283,10 +1366,11 @@ def collect_sample_predictions(model, loader, device) -> List[Dict]:
         for batch in loader:
             img_embs = batch['img_embs'].to(device)
             txt_embs = batch['txt_embs'].to(device)
+            aud_embs = _batch_audio(batch, device)
             sample_ids = batch['sample_id']
             labels = batch['label']
             
-            logits = model(img_embs, txt_embs)
+            logits = model(img_embs, txt_embs, aud_embs)
             probs = torch.softmax(logits, dim=1)
             pred_indices = logits.argmax(1).cpu().tolist()
             confidences = probs.max(1).values.cpu().tolist()
@@ -1334,96 +1418,118 @@ def compute_gate_weights_analysis(model, loader, device) -> Dict:
         logger.warning("Model does not have gated fusion - skipping gate weights analysis")
         return None
     
-    gate_weights_by_label = {label: [] for label in LABELS}
+    use_audio = getattr(model, 'use_audio', False)
+    # Per sample: one weight per modality (img, txt[, aud]); they sum to 1.
+    weights_by_label = {label: [] for label in LABELS}
     
     with torch.no_grad():
         for batch in loader:
             img_embs = batch['img_embs'].to(device)  # (batch, seq, d_img)
             txt_embs = batch['txt_embs'].to(device)  # (batch, seq, d_txt)
+            aud_embs = _batch_audio(batch, device)
             labels = batch['label']  # List of label strings
             
-            # Pool embeddings using attention pooling
-            img_pooled = model.img_attn_pool(img_embs)  # (batch, d_img)
-            txt_pooled = model.txt_attn_pool(txt_embs)  # (batch, d_txt)
+            pooled = model.pool(img_embs, txt_embs, aud_embs)
+            gate = model.fusion.get_gate_weights(*pooled)
+            if use_audio:
+                # (batch, 3, d_fused) softmax over modalities -> (batch, 3)
+                per_mod = gate.mean(dim=2).cpu().numpy()
+            else:
+                # (batch, d_fused) sigmoid gate: z = image share, 1 - z = text share
+                z = gate.mean(dim=1).cpu().numpy()
+                per_mod = np.stack([z, 1.0 - z], axis=1)
             
-            # Get gate weights from fusion module
-            gate = model.fusion.get_gate_weights(img_pooled, txt_pooled)  # (batch, d_fused)
-            gate_avg = gate.mean(dim=1).cpu().numpy()  # Average across dimensions to get (batch,)
-            
-            # Store by label
             for i, label in enumerate(labels):
-                if label in gate_weights_by_label:
-                    gate_weights_by_label[label].append(float(gate_avg[i]))
+                if label in weights_by_label:
+                    weights_by_label[label].append(per_mod[i])
     
-    # Compute statistics per class
+    names = ['image', 'text', 'audio'] if use_audio else ['image', 'text']
+    keys = ['img_weight', 'txt_weight', 'aud_weight'] if use_audio else ['img_weight', 'txt_weight']
+
+    def dominant(means):
+        if not use_audio:
+            return "image" if means[0] > 0.55 else ("text" if means[0] < 0.45 else "balanced")
+        order = np.argsort(means)[::-1]
+        return "balanced" if means[order[0]] - means[order[1]] < 0.05 else names[order[0]]
+
+    # Compute statistics per class. Distribution stats (mean/std/...) describe the
+    # image weight, as before, so the existing UI keeps working.
     per_class_stats = {}
     all_weights = []
     
     for label in LABELS:
-        weights = gate_weights_by_label[label]
+        weights = weights_by_label[label]
         if weights:
-            weights_array = np.array(weights)
+            arr = np.array(weights)  # (n, M)
             all_weights.extend(weights)
-            
+            img_w = arr[:, 0]
+            means = arr.mean(axis=0)
             per_class_stats[label] = {
                 "count": len(weights),
-                "mean": round(float(weights_array.mean()), 4),
-                "std": round(float(weights_array.std()), 4),
-                "min": round(float(weights_array.min()), 4),
-                "max": round(float(weights_array.max()), 4),
-                "median": round(float(np.median(weights_array)), 4),
-                "q25": round(float(np.percentile(weights_array, 25)), 4),
-                "q75": round(float(np.percentile(weights_array, 75)), 4),
-                "img_weight": round(float(weights_array.mean()), 4),
-                "txt_weight": round(1.0 - float(weights_array.mean()), 4),
-                "dominant_modality": "image" if weights_array.mean() > 0.55 else ("text" if weights_array.mean() < 0.45 else "balanced")
+                "mean": round(float(img_w.mean()), 4),
+                "std": round(float(img_w.std()), 4),
+                "min": round(float(img_w.min()), 4),
+                "max": round(float(img_w.max()), 4),
+                "median": round(float(np.median(img_w)), 4),
+                "q25": round(float(np.percentile(img_w, 25)), 4),
+                "q75": round(float(np.percentile(img_w, 75)), 4),
+                **{k: round(float(m), 4) for k, m in zip(keys, means)},
+                "dominant_modality": dominant(means),
             }
         else:
             per_class_stats[label] = {
                 "count": 0, "mean": None, "std": None, "min": None, "max": None,
                 "median": None, "q25": None, "q75": None,
-                "img_weight": None, "txt_weight": None, "dominant_modality": None
+                **{k: None for k in keys}, "dominant_modality": None
             }
     
     # Overall statistics
-    all_weights_array = np.array(all_weights) if all_weights else np.array([0.5])
+    all_arr = np.array(all_weights) if all_weights else np.full((1, len(keys)), 1.0 / len(keys))
     overall_stats = {
         "total_samples": len(all_weights),
-        "mean": round(float(all_weights_array.mean()), 4),
-        "std": round(float(all_weights_array.std()), 4),
-        "img_weight": round(float(all_weights_array.mean()), 4),
-        "txt_weight": round(1.0 - float(all_weights_array.mean()), 4),
+        "mean": round(float(all_arr[:, 0].mean()), 4),
+        "std": round(float(all_arr[:, 0].std()), 4),
+        **{k: round(float(m), 4) for k, m in zip(keys, all_arr.mean(axis=0))},
     }
     
     # Generate insights
     insights = []
     for label, stats in per_class_stats.items():
-        if stats['mean'] is not None:
-            if stats['dominant_modality'] == 'image':
-                insights.append({
-                    "type": "info",
-                    "label": label,
-                    "message": f"{label}: Model trusts image features more ({stats['img_weight']:.0%} image vs {stats['txt_weight']:.0%} text)"
-                })
-            elif stats['dominant_modality'] == 'text':
-                insights.append({
-                    "type": "info",
-                    "label": label,
-                    "message": f"{label}: Model trusts text features more ({stats['txt_weight']:.0%} text vs {stats['img_weight']:.0%} image)"
-                })
+        if stats['mean'] is None or stats['dominant_modality'] in (None, 'balanced'):
+            continue
+        shares = ", ".join(f"{stats[k]:.0%} {n}" for k, n in zip(keys, names))
+        insights.append({
+            "type": "info",
+            "label": label,
+            "message": f"{label}: Model trusts {stats['dominant_modality']} features most ({shares})"
+        })
     
-    return {
-        "per_class": per_class_stats,
-        "overall": overall_stats,
-        "insights": insights,
-        "explanation": {
+    if use_audio:
+        explanation = {
+            "gate_weight_meaning": "Gate weights split the model's trust between image, text and audio; they sum to 1",
+            "modalities": names,
+            "interpretation": {
+                "img_weight": "Share of the fused representation coming from image features",
+                "txt_weight": "Share coming from text (transcript/title) features",
+                "aud_weight": "Share coming from audio (sound/music) features",
+            }
+        }
+    else:
+        explanation = {
             "gate_weight_meaning": "Gate weight indicates how much the model trusts each modality",
+            "modalities": names,
             "interpretation": {
                 "1.0": "Fully trust image features",
                 "0.5": "Equal trust between image and text",
                 "0.0": "Fully trust text features"
             }
         }
+    
+    return {
+        "per_class": per_class_stats,
+        "overall": overall_stats,
+        "insights": insights,
+        "explanation": explanation,
     }
 
 
@@ -1447,16 +1553,23 @@ def save_model(model, mode: str, metrics: Metrics, epoch: int, total_epochs: int
     fusion_type = normalize_fusion_type(fusion_type)
     model_type = FUSION_TYPE_TO_MODEL_TYPE[fusion_type]
     version_prefix = FUSION_TYPE_TO_VERSION_PREFIX[fusion_type]
+    use_audio = getattr(model, 'use_audio', False)
+    if use_audio:
+        # Same model_type (fusion_gated) so inference picks it up; the version tells them apart.
+        version_prefix = f"{version_prefix}_av"
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     version = f"v_{version_prefix}_{ts}"
     
     # Save only trainable parts (attention pools + fusion/baseline head)
     state_dict = {
         'fusion_type': fusion_type,
+        'modalities': list(getattr(model, 'modalities', ['img', 'txt'])),
         'img_attn_pool': model.img_attn_pool.state_dict(),
         'txt_attn_pool': model.txt_attn_pool.state_dict(),
         'fusion': model.fusion.state_dict(),
     }
+    if use_audio:
+        state_dict['aud_attn_pool'] = model.aud_attn_pool.state_dict()
     
     with tempfile.NamedTemporaryFile(suffix='.pt', delete=False) as f:
         torch.save(state_dict, f.name)
@@ -1531,10 +1644,16 @@ def train_with_advanced_fusion(
     weight_decay: float = None,      # Mode-specific default
     distributed_backend: str = 'spark',
     skip_precompute_if_cached: bool = False,
+    use_audio: bool = False,
     **kwargs
 ):
     """
     Train video classifier with AttentionPooling + a selected fusion/baseline head.
+
+    use_audio=True adds a third modality (PANNs CNN14 audio embeddings, per video)
+    and trains an image + text + audio gated fusion head. Only for fusion_type='gated'
+    in ultra_light mode. The model keeps model_type='fusion_gated'; training_config
+    stores modalities=['img','txt','aud'] so loaders rebuild the right architecture.
     
     Architecture:
         - Encoders: FROZEN
@@ -1554,6 +1673,13 @@ def train_with_advanced_fusion(
     cfg = config.models.get(mode, {})
     d_img = cfg.get('image_embedding_dim', 1280)
     d_txt = cfg.get('text_embedding_dim', 768)
+    use_audio = bool(use_audio)
+    d_aud = int(cfg.get('audio_embedding_dim', D_AUDIO_DEFAULT))
+    if use_audio:
+        if mode not in AUDIO_MODES:
+            raise ValueError(f"Audio is only supported for modes {sorted(AUDIO_MODES)}, got mode={mode}")
+        if fusion_type != 'gated':
+            raise ValueError(f"Audio is only supported with fusion_type='gated', got {fusion_type}")
     
     # Mode-specific hyperparameter adjustments
     # Balanced mode needs more regularization to avoid overfitting
@@ -1594,6 +1720,7 @@ def train_with_advanced_fusion(
         'Attn Layers': num_layers,
         'Image Dim': d_img,
         'Text Dim': d_txt,
+        'Audio': f"{cfg.get('audio_encoder', 'cnn14')} ({d_aud}d)" if use_audio else 'off',
         'Distributed Backend': distributed_backend,
         'Skip Precompute If Cached': skip_precompute_if_cached,
     })
@@ -1645,20 +1772,32 @@ def train_with_advanced_fusion(
         'use_mixup': use_mixup,
         'mixup_alpha': mixup_alpha,
         'skip_precompute_if_cached': skip_precompute_if_cached,
+        'use_audio': use_audio,
+        'modalities': ['img', 'txt', 'aud'] if use_audio else ['img', 'txt'],
     }
+    if use_audio:
+        training_config.update({
+            'd_aud': d_aud,
+            'audio_encoder': cfg.get('audio_encoder', 'cnn14'),
+            'num_audio_segments': NUM_AUDIO_SEGMENTS,
+        })
 
     print_header("SPARK DISTRIBUTED TRAINING")
     print_header("INITIALIZING SPARK TRAINING DATA")
 
     print(f"  Image: {cfg.get('image_encoder', 'efficientnet-b0')} ({d_img}d)")
     print(f"  Text:  {cfg.get('text_encoder', 'phobert')} ({d_txt}d)")
+    if use_audio:
+        print(f"  Audio: {cfg.get('audio_encoder', 'cnn14')} ({d_aud}d, per video)")
 
     all_samples = train_samples + val_samples
     precompute_embeddings(all_samples, mode, None, None, d_img, d_txt, cache_dir)
+    if use_audio:
+        _sync_audio_for(all_samples)
 
     print_header("CREATING DATALOADERS")
-    train_ds = PrecomputedDataset(cache_dir, train_samples, d_img, d_txt)
-    val_ds = PrecomputedDataset(cache_dir, val_samples, d_img, d_txt)
+    train_ds = PrecomputedDataset(cache_dir, train_samples, d_img, d_txt, use_audio=use_audio, d_aud=d_aud)
+    val_ds = PrecomputedDataset(cache_dir, val_samples, d_img, d_txt, use_audio=use_audio, d_aud=d_aud)
     train_loader = DataLoader(train_ds, batch_size, shuffle=True, num_workers=0, collate_fn=collate_fn)
     val_loader = DataLoader(val_ds, batch_size, shuffle=False, num_workers=0, collate_fn=collate_fn)
     print(f"  Train batches: {len(train_loader)}")
@@ -1673,12 +1812,15 @@ def train_with_advanced_fusion(
         num_heads=num_heads,
         num_layers=num_layers,
         use_multihead_pool=use_multihead_pool,
-        fusion_type=fusion_type
+        fusion_type=fusion_type,
+        use_audio=use_audio,
+        d_aud=d_aud,
     ).to(device)
 
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"  Trainable params: {trainable:,} (~{trainable/1e6:.2f}M)")
-    print(f"  Components: AttnPool(img) + AttnPool(txt) + {fusion_type}")
+    pools = "AttnPool(img) + AttnPool(txt)" + (" + AttnPool(aud)" if use_audio else "")
+    print(f"  Components: {pools} + {fusion_type}{' (img+txt+aud)' if use_audio else ''}")
 
     optimizer = optim.AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
@@ -1790,12 +1932,16 @@ def train_with_advanced_fusion(
         gate_weights_val = compute_gate_weights_analysis(model, val_loader, device)
 
         if gate_weights_val:
+            def _shares(stats):
+                txt = f"img={stats['img_weight']:.2%}, txt={stats['txt_weight']:.2%}"
+                return txt + (f", aud={stats['aud_weight']:.2%}" if stats.get('aud_weight') is not None else "")
+
             print("  Per-class gate weights (validation):")
             for label, stats in gate_weights_val['per_class'].items():
                 if stats['mean'] is not None:
-                    print(f"    {label:<12}: img={stats['img_weight']:.2%}, txt={stats['txt_weight']:.2%} ({stats['dominant_modality']})")
+                    print(f"    {label:<12}: {_shares(stats)} ({stats['dominant_modality']})")
             
-            print(f"\n  Overall: img={gate_weights_val['overall']['img_weight']:.2%}, txt={gate_weights_val['overall']['txt_weight']:.2%}")
+            print(f"\n  Overall: {_shares(gate_weights_val['overall'])}")
             db.save_gate_weights(model_id, gate_weights_val, split='val')
             print(f"  ✅ Gate weights saved for model_id={model_id}")
         else:
@@ -1821,8 +1967,10 @@ def train_with_advanced_fusion(
         if test_cache_needed:
             print(f"  ⚠️ {len(test_cache_needed)} test samples not cached. Using Spark...")
             precompute_embeddings(test_cache_needed, mode, None, None, d_img, d_txt, cache_dir)
+        if use_audio:
+            _sync_audio_for(test_samples)
 
-        test_ds = PrecomputedDataset(cache_dir, test_samples, d_img, d_txt)
+        test_ds = PrecomputedDataset(cache_dir, test_samples, d_img, d_txt, use_audio=use_audio, d_aud=d_aud)
         test_loader = DataLoader(test_ds, batch_size, shuffle=False, num_workers=0, collate_fn=collate_fn)
         test_m = run_epoch(
             model,
@@ -1870,6 +2018,11 @@ if __name__ == '__main__':
         action='store_true',
         help='Skip embedding precompute when the cache is already complete',
     )
+    p.add_argument(
+        '--use-audio',
+        action='store_true',
+        help='Add the audio modality (CNN14); gated fusion, ultra_light only',
+    )
     args = p.parse_args()
     
     train_with_advanced_fusion(
@@ -1885,4 +2038,5 @@ if __name__ == '__main__':
         num_layers=args.num_layers,
         distributed_backend=args.distributed_backend,
         skip_precompute_if_cached=args.skip_precompute_if_cached,
+        use_audio=args.use_audio,
     )

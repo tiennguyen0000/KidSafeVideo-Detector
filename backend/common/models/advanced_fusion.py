@@ -168,6 +168,89 @@ class GatedFusionClassifier(nn.Module):
 
 
 # ============================================================================
+# MULTI-MODAL GATED FUSION (image + text + audio)
+# ============================================================================
+
+class MultiModalGatedFusionClassifier(nn.Module):
+    """
+    Gated Multimodal Unit generalised to M modalities (used for image + text + audio).
+
+    Architecture (identical to the head validated with 5-fold CV in
+    scripts/experiment_fusion_variants.py, variant mm:img+txt+aud):
+        1. h_m = Dropout(ReLU(LayerNorm(Linear(x_m))))       per modality, (B, d_fused)
+        2. z   = softmax_m( MLP(concat(h_1..h_M)) )            (B, M, d_fused), sums to 1 over M
+        3. h   = sum_m z_m * h_m
+        4. classifier(h) -> logits
+
+    With M=2 the softmax gate is equivalent to the sigmoid gate of GatedFusionClassifier.
+    GatedFusionClassifier is kept unchanged so existing image+text checkpoints still load.
+    """
+
+    def __init__(
+        self,
+        dims: Dict[str, int],
+        modalities: Tuple[str, ...] = ('img', 'txt', 'aud'),
+        d_fused: int = 256,
+        num_classes: int = NUM_CLASSES,
+        dropout: float = 0.3,
+    ):
+        super().__init__()
+        self.modalities = tuple(modalities)
+        self.d_fused = d_fused
+        self.projs = nn.ModuleDict({
+            m: nn.Sequential(
+                nn.Linear(dims[m], d_fused),
+                nn.LayerNorm(d_fused),
+                nn.ReLU(),
+                nn.Dropout(dropout),
+            )
+            for m in self.modalities
+        })
+        n = len(self.modalities)
+        self.gate = nn.Sequential(
+            nn.Linear(d_fused * n, d_fused),
+            nn.ReLU(),
+            nn.Dropout(dropout / 2),
+            nn.Linear(d_fused, d_fused * n),
+        )
+        self.classifier = nn.Sequential(
+            nn.Linear(d_fused, d_fused // 2),
+            nn.ReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(d_fused // 2, num_classes),
+        )
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.xavier_uniform_(module.weight)
+                if module.bias is not None:
+                    nn.init.zeros_(module.bias)
+
+    def _project_and_gate(self, *pooled: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        if len(pooled) != len(self.modalities):
+            raise ValueError(f"Expected {len(self.modalities)} inputs {self.modalities}, got {len(pooled)}")
+        h = torch.stack([self.projs[m](x) for m, x in zip(self.modalities, pooled)], dim=1)  # (B, M, d)
+        z = self.gate(h.flatten(1)).view(h.size(0), len(self.modalities), self.d_fused).softmax(dim=1)
+        return h, z
+
+    def forward(self, *pooled: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        Args:
+            *pooled: pooled embeddings in the order of self.modalities, each (B, d_m)
+        Returns:
+            logits (B, num_classes), h_fused (B, d_fused)
+        """
+        h, z = self._project_and_gate(*pooled)
+        h_fused = (z * h).sum(dim=1)
+        return self.classifier(h_fused), h_fused
+
+    def get_gate_weights(self, *pooled: torch.Tensor) -> torch.Tensor:
+        """Gate values (B, M, d_fused); average over the last dim for one weight per modality."""
+        with torch.no_grad():
+            _, z = self._project_and_gate(*pooled)
+        return z
+
+
+# ============================================================================
 # LOSS FUNCTION FOR 4-CLASS CLASSIFICATION
 # ============================================================================
 

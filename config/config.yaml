@@ -17,9 +17,17 @@ models:
     text_encoder: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2  # Best for Vietnamese + multilingual
     image_encoder: efficientnet-b0
     text_embedding_dim: 384  # MiniLM = 384 dims
-    image_embedding_dim: 1280  # EfficientNet-B0 raw output (keep for cache compatibility)
+    image_embedding_dim: 1280  # EfficientNet-B0 raw output
+    # false = use raw EfficientNet features. true = legacy frozen random projection +
+    # LayerNorm + ReLU (zeroes ~50% of values); needed only for models 1-5 / old cache.
+    use_dim_reducer: false
     hidden_dim: 256
     num_classes: 4
+    # Optional third modality (train with use_audio=true). PANNs CNN14, frozen, 16 segments
+    # per video; embeddings cached per video in MinIO embeddings_audio/cnn14/.
+    # Weights: /opt/airflow/data/models/panns/Cnn14_mAP=0.431.pth (env PANNS_WEIGHTS_DIR).
+    audio_encoder: cnn14
+    audio_embedding_dim: 2048
   
   balanced:
     text_encoder: VoVanPhuc/sup-SimCSE-VietNamese-phobert-base  # SimCSE fine-tuned PhoBERT

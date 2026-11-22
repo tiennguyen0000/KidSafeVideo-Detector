@@ -28,3 +28,18 @@ export function getVersionLabel(version) {
 export function isGatedModel(model) {
     return model?.model_type === 'fusion_gated';
 }
+
+/**
+ * Image + text + audio models keep model_type fusion_gated; they are recognised by
+ * training_config.modalities (or use_audio) and by the "_av_" version prefix.
+ */
+export function isAudioModel(model) {
+    if (!model) return false;
+    let config = model.training_config;
+    if (typeof config === 'string') {
+        try { config = JSON.parse(config); } catch { config = null; }
+    }
+    if (config?.modalities) return config.modalities.includes('aud');
+    if (config?.use_audio !== undefined) return Boolean(config.use_audio);
+    return typeof model.version === 'string' && model.version.includes('_av_');
+}

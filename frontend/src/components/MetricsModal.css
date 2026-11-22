@@ -1036,6 +1036,10 @@
     background: linear-gradient(90deg, rgba(168, 85, 247, 0.6), rgb(168, 85, 247));
 }
 
+.weight-cell .weight-fill.aud {
+    background: linear-gradient(90deg, rgba(16, 185, 129, 0.6), rgb(16, 185, 129));
+}
+
 .weight-cell span {
     font-weight: 600;
     font-size: 0.8rem;

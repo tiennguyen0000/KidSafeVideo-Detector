@@ -216,7 +216,9 @@ def process_inference_batch(**context):
                         sample_ids=sample_ids,
                         model_path=fusion_model['artifact_path'],
                         batch_size=batch_size,
-                        num_partitions=num_partitions
+                        num_partitions=num_partitions,
+                        # Needed by image+text+audio models to find the per-video audio embedding.
+                        video_ids={t['sample_id']: t['video_id'] for t in tasks if t.get('sample_id')},
                     )
                     
                     # Save predictions

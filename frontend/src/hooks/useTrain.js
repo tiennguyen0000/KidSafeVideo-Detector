@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { triggerTraining, getTrainingJob, listModels, getFusionConfig } from '../api';
+import { isAudioModel } from '../utils/modelDisplay';
 
 /**
  * Pipeline configurations
@@ -15,6 +16,20 @@ export const PIPELINES = {
         fusion: 'GMU (Gated Multimodal Unit)',
         description: 'Mô hình đa phương thức chính trong báo cáo, học trọng số giữa ảnh và transcript',
         tone: 'success',
+        useAudio: false,
+    },
+    gatedAudio: {
+        id: 'gatedAudio',
+        name: 'Gated Fusion + Audio',
+        mode: 'ultra_light',
+        fusionType: 'gated',
+        modelType: 'fusion_gated',
+        models: ['EfficientNet-B0', 'SentenceBERT Tiny', 'PANNs CNN14 (audio)'],
+        fusion: 'GMU 3 nhánh (ảnh + transcript + âm thanh)',
+        description: 'Thêm nhánh âm thanh (tiếng động, nhạc nền) vào gated fusion. Chỉ hỗ trợ Ultra-Light',
+        tone: 'success',
+        useAudio: true,
+        onlyModes: ['ultra_light'],
     },
     imageOnly: {
         id: 'imageOnly',
@@ -108,6 +123,11 @@ export function useTrain() {
             setError('Invalid pipeline selected');
             return;
         }
+        if (pipelineConfig.onlyModes && !pipelineConfig.onlyModes.includes(mode)) {
+            setError(`${pipelineConfig.name} chỉ hỗ trợ mode: ${pipelineConfig.onlyModes.join(', ')}`);
+            setStatus('error');
+            return;
+        }
 
         setLoading(true);
         setError(null);
@@ -120,6 +140,7 @@ export function useTrain() {
                 pipelineConfig.fusionType,
                 {
                     skipPrecomputeIfCached,
+                    useAudio: Boolean(pipelineConfig.useAudio),
                 },
             );
             setResult(response);
@@ -173,7 +194,9 @@ export function useTrain() {
         if (!pipelineConfig) return [];
         return models.filter((model) => (
             model.mode === mode &&
-            (!pipelineConfig.modelType || model.model_type === pipelineConfig.modelType)
+            (!pipelineConfig.modelType || model.model_type === pipelineConfig.modelType) &&
+            // Gated and Gated + Audio share model_type fusion_gated; split them by modalities.
+            (pipelineConfig.useAudio === undefined || isAudioModel(model) === pipelineConfig.useAudio)
         ));
     }, [models, mode]);
 

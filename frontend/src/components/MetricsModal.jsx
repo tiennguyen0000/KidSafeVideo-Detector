@@ -534,6 +534,8 @@ function GateWeightsSection({ gateWeights, loading }) {
     }
     
     const { per_class, overall, insights, samples_processed } = gateWeights;
+    // Image + text + audio models store aud_weight; image + text models do not.
+    const hasAudio = overall?.aud_weight !== undefined && overall?.aud_weight !== null;
     
     // Prepare chart data
     const chartData = {
@@ -553,8 +555,20 @@ function GateWeightsSection({ gateWeights, loading }) {
                 borderColor: 'rgb(168, 85, 247)',
                 borderWidth: 1,
             },
+            ...(hasAudio ? [{
+                label: 'Audio Weight',
+                data: CLASS_NAMES.map(cls => (per_class[cls]?.aud_weight || 0) * 100),
+                backgroundColor: 'rgba(16, 185, 129, 0.7)',
+                borderColor: 'rgb(16, 185, 129)',
+                borderWidth: 1,
+            }] : []),
         ],
     };
+    const dominantLabel = (modality) => ({
+        image: '🖼️ Image',
+        text: '📝 Text',
+        audio: '🔊 Audio',
+    }[modality] || '⚖️ Balanced');
     
     const chartOptions = {
         responsive: true,
@@ -594,7 +608,7 @@ function GateWeightsSection({ gateWeights, loading }) {
         <div className="gate-weights-section">
             <h3>Gate Weights Analysis</h3>
             <p className="section-subtitle">
-                Shows how the model trusts image vs text features for each class 
+                Shows how the model trusts {hasAudio ? 'image, text and audio' : 'image vs text'} features for each class 
                 <span className="samples-count">({samples_processed} samples analyzed)</span>
             </p>
             
@@ -615,6 +629,7 @@ function GateWeightsSection({ gateWeights, loading }) {
                                 <th>Class</th>
                                 <th>Image %</th>
                                 <th>Text %</th>
+                                {hasAudio && <th>Audio %</th>}
                                 <th>Dominant</th>
                                 <th>Samples</th>
                             </tr>
@@ -651,10 +666,20 @@ function GateWeightsSection({ gateWeights, loading }) {
                                             </div>
                                             <span>{(stats.txt_weight * 100).toFixed(1)}%</span>
                                         </td>
+                                        {hasAudio && (
+                                            <td className="weight-cell">
+                                                <div className="weight-bar">
+                                                    <div 
+                                                        className="weight-fill aud" 
+                                                        style={{ width: `${(stats.aud_weight || 0) * 100}%` }}
+                                                    />
+                                                </div>
+                                                <span>{((stats.aud_weight || 0) * 100).toFixed(1)}%</span>
+                                            </td>
+                                        )}
                                         <td>
                                             <span className={`dominant-badge ${stats.dominant_modality}`}>
-                                                {stats.dominant_modality === 'image' ? '🖼️ Image' : 
-                                                 stats.dominant_modality === 'text' ? '📝 Text' : '⚖️ Balanced'}
+                                                {dominantLabel(stats.dominant_modality)}
                                             </span>
                                         </td>
                                         <td>{stats.count}</td>
@@ -683,6 +708,15 @@ function GateWeightsSection({ gateWeights, loading }) {
                                 <span className="stat-label">Text Weight</span>
                             </div>
                         </div>
+                        {hasAudio && (
+                            <div className="overall-stat">
+                                <span className="stat-icon">🔊</span>
+                                <div className="stat-info">
+                                    <span className="stat-value">{(overall.aud_weight * 100).toFixed(1)}%</span>
+                                    <span className="stat-label">Audio Weight</span>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </div>
                 
@@ -711,7 +745,10 @@ function GateWeightsSection({ gateWeights, loading }) {
                         <ul>
                             <li><strong>Image Weight close to 100%:</strong> Model relies heavily on visual features (frames)</li>
                             <li><strong>Text Weight close to 100%:</strong> Model relies heavily on text features (transcript/title)</li>
-                            <li><strong>Balanced (~50%):</strong> Model uses both modalities equally</li>
+                            {hasAudio && (
+                                <li><strong>Audio Weight:</strong> Share coming from sound and music features (CNN14); the three weights sum to 100%</li>
+                            )}
+                            <li><strong>Balanced:</strong> {hasAudio ? 'No modality clearly dominates' : 'Model uses both modalities equally (~50%)'}</li>
                         </ul>
                         <p><strong>Expected patterns:</strong></p>
                         <ul>

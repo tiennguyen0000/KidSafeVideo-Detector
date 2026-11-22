@@ -13,6 +13,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
+# Deno: JavaScript runtime yt-dlp needs to solve YouTube's JS challenges.
+# Without it most YouTube formats are missing ("Requested format is not available").
+# See https://github.com/yt-dlp/yt-dlp/wiki/EJS (Deno is enabled by default, needs >= 2.3).
+# Unzipped with Python on purpose: changing the apt layer above forces apt-get update, and the
+# base image's apt.postgresql.org bullseye-pgdg repo now returns 404.
+RUN curl -fsSL -o /tmp/deno.zip \
+        https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip \
+    && python3 -m zipfile -e /tmp/deno.zip /usr/local/bin/ \
+    && chmod 755 /usr/local/bin/deno \
+    && rm /tmp/deno.zip \
+    && deno --version
+
 # Set JAVA_HOME for PySpark
 ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 ENV PATH="${JAVA_HOME}/bin:${PATH}"

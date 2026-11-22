@@ -38,8 +38,9 @@ google-api-python-client==2.108.0
 google-auth==2.25.2
 google-auth-oauthlib==1.2.0
 
-# YouTube video downloader - latest version to fix signature extraction
-yt-dlp>=2024.12.23
+# YouTube video downloader. [default] adds yt-dlp-ejs (YouTube JS challenge solver scripts),
+# which works together with the Deno runtime installed in airflow.Dockerfile.
+yt-dlp[default]>=2025.11.12
 google-auth-httplib2==0.2.0
 
 # HTTP client for API calls
@@ -48,3 +49,9 @@ httpx==0.27.0
 # Groq API for speech-to-text
 groq==0.11.0
 TikTokApi
+
+# Audio modality (PANNs CNN14 embeddings, common/data/audio_embedding.py).
+# Weights are not baked in: they live in the host-mounted data/models/panns/.
+panns_inference==0.1.1
+torchlibrosa==0.1.0
+librosa==0.11.0

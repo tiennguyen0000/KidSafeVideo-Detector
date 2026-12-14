@@ -181,8 +181,22 @@ def ingest_from_youtube_search(**context):
         "failed": download_results.get("failed", 0),
     }
 
+    # Record download failures as errored inference jobs (sample_id NULL) so the API can
+    # report them to the frontend at once instead of answering "pending" forever.
+    for failure in download_results.get("download_failures", []):
+        url = failure.get("videoUrl")
+        if not url:
+            continue
+        try:
+            db.upsert_inference_job(url, mode, None, status="error",
+                                    error=f"download_failed: {str(failure.get('error', ''))[:300]}")
+        except Exception as e:  # reporting must not break ingestion of the other videos
+            logger.warning(f"Could not record download failure for {url}: {e}")
+
     if results["new_videos"] > 0 and results["ingested"] == 0:
-        raise ValueError(f"Could not ingest any of the {results['new_videos']} new videos")
+        # Retrying in 5 minutes would fail the same way (yt-dlp/YouTube issue) and only delay the error.
+        from airflow.exceptions import AirflowFailException
+        raise AirflowFailException(f"Could not ingest any of the {results['new_videos']} new videos")
     
     # Store results
     context["ti"].xcom_push(key="ingestion_results", value=results)

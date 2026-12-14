@@ -35,7 +35,9 @@ class YouTubeService:
         keyword: str, 
         video_type: str = "regular",
         max_results: int = 24,
-        language: str = "vi"
+        language: str = "vi",
+        safe_search: str = "none",
+        page_token: Optional[str] = None,
     ) -> List[Dict]:
         """
         Tìm kiếm video trên YouTube bằng keyword
@@ -45,10 +47,17 @@ class YouTubeService:
             video_type: 'regular' hoặc 'short'
             max_results: Số lượng video tối đa (mặc định 24)
             language: Ngôn ngữ (vi, en, ...)
+            safe_search: YouTube safeSearch ('none' | 'moderate' | 'strict').
+                'none' cho trang admin (cần thấy nội dung độc hại để kiểm thử mô hình),
+                'strict' cho web dành cho trẻ em.
+        
+            page_token: nextPageToken của lần gọi trước, để lấy trang kết quả tiếp theo.
         
         Returns:
-            List[Dict]: Danh sách video với metadata
+            List[Dict]: Danh sách video với metadata.
+            Token của trang tiếp theo (None nếu hết) được lưu ở self.last_next_page_token.
         """
+        self.last_next_page_token = None
         if not self.youtube:
             logger.error("YouTube API client chưa được khởi tạo")
             return []
@@ -62,7 +71,7 @@ class YouTubeService:
                 'type': 'video',
                 'relevanceLanguage': language,
                 'order': 'relevance',  # Sắp xếp theo độ liên quan
-                'safeSearch': 'none',  # Không filter (vì ta muốn detect harmful content)
+                'safeSearch': safe_search if safe_search in ('none', 'moderate', 'strict') else 'none',
             }
             
             # Nếu là short video, tìm video ngắn (< 60s)
@@ -70,8 +79,12 @@ class YouTubeService:
                 search_params['videoDuration'] = 'short'  # < 4 phút
                 search_params['q'] = f"{keyword} shorts"
             
+            if page_token:
+                search_params['pageToken'] = page_token
+            
             # Gọi API search
             search_response = self.youtube.search().list(**search_params).execute()
+            self.last_next_page_token = search_response.get('nextPageToken')
             
             # Lấy video IDs
             video_ids = [item['id']['videoId'] for item in search_response.get('items', [])]

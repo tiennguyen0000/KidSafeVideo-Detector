@@ -83,6 +83,11 @@ frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 
+# kid web
+web/node_modules/
+web/dist/
+web/.vite/
+
 # Large files
 *.mp4
 *.avi

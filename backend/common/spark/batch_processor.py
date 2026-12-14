@@ -81,7 +81,8 @@ class SparkBatchProcessor:
         sample_ids: List[str],
         model_path: str,
         batch_size: int = 32,
-        num_partitions: int = 4
+        num_partitions: int = 4,
+        video_ids: Optional[Dict[str, str]] = None,
     ) -> List[Dict]:
         """
         Run batch inference on samples using Spark.
@@ -91,6 +92,8 @@ class SparkBatchProcessor:
             model_path: Path to model weights in MinIO
             batch_size: Batch size for inference
             num_partitions: Number of Spark partitions
+            video_ids: Optional {sample_id: video_id}; needed to load audio embeddings
+                       for image+text+audio models (looked up in the DB when missing)
             
         Returns:
             List of prediction dicts with y_pred, probabilities, confidence
@@ -108,6 +111,7 @@ class SparkBatchProcessor:
             'num_chunks': 5,
             'storage': self.storage_config,
             'model_path': model_path,
+            'video_ids': dict(video_ids or {}),
         })
         
         # Create RDD
@@ -136,6 +140,16 @@ class SparkBatchProcessor:
             model_path = cfg['model_path']
             num_frames = cfg['num_frames']
             num_chunks = cfg['num_chunks']
+            video_map = cfg.get('video_ids') or {}
+            use_audio, d_aud = False, 2048
+
+            def _lookup_video_id(sid):
+                """Fallback when the caller did not pass {sample_id: video_id}."""
+                from common.io.database import DatabaseClient
+                rows = DatabaseClient().execute(
+                    "SELECT video_id FROM samples WHERE sample_id = %s LIMIT 1", (sid,), fetch=True
+                )
+                return rows[0]['video_id'] if rows else None
             
             # Create MinIO client
             minio_client = Minio(
@@ -152,7 +166,9 @@ class SparkBatchProcessor:
             from common.models.image_encoder import get_image_encoder
             from common.models.text_encoder import get_text_encoder
             from common.models.advanced_fusion import LABELS
-            from common.pipelines.train_with_advanced_fusion import VideoClassifierWithAttnPool
+            from common.pipelines.train_with_advanced_fusion import (
+                VideoClassifierWithAttnPool, model_modalities,
+            )
             
             # Load model config
             model_cfg = app_config.models.get(mode, {})
@@ -185,7 +201,10 @@ class SparkBatchProcessor:
                         num_layers = training_config['num_layers']
                         use_multihead_pool = training_config['use_multihead_pool']
                         fusion_type = training_config['fusion_type']
-                        logger.debug(f"Loaded model config: d_fused={d_fused}, dropout={dropout}, num_heads={num_heads}, multihead={use_multihead_pool}")
+                        # Added with audio support; older image+text models do not have these keys.
+                        use_audio = 'aud' in model_modalities(training_config)
+                        d_aud = int(training_config.get('d_aud', 2048))
+                        logger.debug(f"Loaded model config: d_fused={d_fused}, dropout={dropout}, num_heads={num_heads}, multihead={use_multihead_pool}, audio={use_audio}")
                 except Exception as e:
                     raise ValueError(f"Could not load required model metadata: {e}") from e
 
@@ -218,9 +237,13 @@ class SparkBatchProcessor:
                         num_layers=num_layers,
                         use_multihead_pool=use_multihead_pool,
                         fusion_type=fusion_type,
+                        use_audio=use_audio,
+                        d_aud=d_aud,
                     )
                     fusion_model.img_attn_pool.load_state_dict(state['img_attn_pool'])
                     fusion_model.txt_attn_pool.load_state_dict(state['txt_attn_pool'])
+                    if use_audio:
+                        fusion_model.aud_attn_pool.load_state_dict(state['aud_attn_pool'])
                     fusion_model.fusion.load_state_dict(state['fusion'])
                     fusion_model.eval()
                     
@@ -288,9 +311,17 @@ class SparkBatchProcessor:
                             # Add batch dimension: (1, seq_len, dim)
                             img_embs_batch = img_embs.unsqueeze(0)
                             txt_embs_batch = txt_embs.unsqueeze(0)
+                            aud_embs_batch = None
+                            if use_audio:
+                                from common.data.audio_embedding import get_audio_tensor
+                                video_id = video_map.get(sample_id) or _lookup_video_id(sample_id)
+                                if not video_id:
+                                    raise RuntimeError(f"video_id unknown for sample {sample_id}; needed for audio")
+                                # Precomputed by the preprocessing DAG; computed here if missing.
+                                aud_embs_batch = get_audio_tensor(video_id).unsqueeze(0)
                             
                             # Forward pass (same as training inference)
-                            logits = fusion_model(img_embs_batch, txt_embs_batch)  # (1, num_classes)
+                            logits = fusion_model(img_embs_batch, txt_embs_batch, aud_embs_batch)  # (1, num_classes)
                             
                             probs = torch.softmax(logits, dim=-1)[0]
                             pred_idx = probs.argmax().item()

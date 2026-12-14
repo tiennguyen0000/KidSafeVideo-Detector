@@ -28,7 +28,8 @@ class UltraLightImageEncoder(ImageEncoder):
     consistent embeddings across different encoder instances (e.g., Spark workers).
     """
     
-    def __init__(self, num_classes: int = 4, embedding_dim: int = 512, hidden_dim: int = 256):
+    def __init__(self, num_classes: int = 4, embedding_dim: int = 512, hidden_dim: int = 256,
+                 use_dim_reducer: bool = True):
         super().__init__(mode='ultra_light', num_classes=num_classes)
         
         # Load PRETRAINED EfficientNet-B0 (outputs 1280d)
@@ -40,20 +41,30 @@ class UltraLightImageEncoder(ImageEncoder):
         # Freeze pretrained backbone
         self.freeze_encoder()
         
-        # Dimension reducer: 1280 → 512 (same as balanced mode)
-        # Use DETERMINISTIC initialization for consistent embeddings across workers
-        self.dim_reducer = nn.Sequential(
-            nn.Linear(1280, embedding_dim),
-            nn.LayerNorm(embedding_dim),
-            nn.ReLU()
-        )
-        self._init_dim_reducer_deterministic()
-        
-        # FREEZE dim_reducer to ensure consistent embeddings
-        for param in self.dim_reducer.parameters():
-            param.requires_grad = False
-        
-        self.embedding_dim = embedding_dim  # Output dim after reducer
+        if use_dim_reducer:
+            # Legacy: frozen random projection + LayerNorm + ReLU after EfficientNet.
+            # With embedding_dim=1280 it does not reduce anything, and the ReLU zeroes
+            # about half of the values. Kept only to reproduce models/caches built with it.
+            # Use DETERMINISTIC initialization for consistent embeddings across workers
+            self.dim_reducer = nn.Sequential(
+                nn.Linear(1280, embedding_dim),
+                nn.LayerNorm(embedding_dim),
+                nn.ReLU()
+            )
+            self._init_dim_reducer_deterministic()
+            
+            # FREEZE dim_reducer to ensure consistent embeddings
+            for param in self.dim_reducer.parameters():
+                param.requires_grad = False
+            
+            self.embedding_dim = embedding_dim  # Output dim after reducer
+        else:
+            # Raw 1280-d EfficientNet-B0 features (same approach as BalancedImageEncoder).
+            # Dimensionality is reduced later by the trainable img_proj in the fusion head.
+            if embedding_dim != 1280:
+                raise ValueError("use_dim_reducer=False requires image_embedding_dim=1280")
+            self.dim_reducer = None
+            self.embedding_dim = 1280
         
         # Trainable custom classifier (optional - only if num_classes provided)
         if num_classes is not None:
@@ -156,8 +167,8 @@ class UltraLightImageEncoder(ImageEncoder):
         # Get raw embeddings from encoder (1280d)
         raw_embeddings = self.encoder(images)
         
-        # Apply dimension reducer (1280d → 512d)
-        embeddings = self.dim_reducer(raw_embeddings)
+        # Apply legacy dimension reducer if enabled
+        embeddings = self.dim_reducer(raw_embeddings) if self.dim_reducer is not None else raw_embeddings
         
         # Classify if classifier exists
         if self.classifier is not None:
@@ -177,7 +188,8 @@ class UltraLightImageEncoder(ImageEncoder):
         
         with torch.no_grad():
             raw_embeddings = self.encoder(images)
-            embeddings = self.dim_reducer(raw_embeddings)
+            embeddings = (self.dim_reducer(raw_embeddings)
+                          if self.dim_reducer is not None else raw_embeddings)
         
         return embeddings
 
@@ -350,7 +362,9 @@ def get_image_encoder(mode: str, num_classes: int = 4, config: dict = None):
         # Note: EfficientNet-B0 outputs 1280d, use raw output for cache compatibility
         embedding_dim = config.get('image_embedding_dim', 1280) if config else 1280
         hidden_dim = config.get('hidden_dim', 256) if config else 256
-        return UltraLightImageEncoder(num_classes, embedding_dim, hidden_dim)
+        # Default True keeps the legacy behaviour unless config opts out.
+        use_dim_reducer = config.get('use_dim_reducer', True) if config else True
+        return UltraLightImageEncoder(num_classes, embedding_dim, hidden_dim, use_dim_reducer)
     elif mode == 'balanced':
         # Note: ResNet50 outputs 2048d, reduced to embedding_dim (default 512) via dim_reducer
         embedding_dim = config.get('image_embedding_dim', 512) if config else 512

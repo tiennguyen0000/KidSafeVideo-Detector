@@ -154,6 +154,7 @@ export async function triggerTraining(
 ) {
     const {
         skipPrecomputeIfCached = false,
+        useAudio = false,
     } = options;
 
     const formData = new FormData();
@@ -161,6 +162,7 @@ export async function triggerTraining(
     formData.append('epochs', epochs.toString());
     formData.append('fusion_type', fusionType);
     formData.append('skip_precompute_if_cached', skipPrecomputeIfCached.toString());
+    formData.append('use_audio', useAudio.toString());
 
     return request('/api/train', {
         method: 'POST',

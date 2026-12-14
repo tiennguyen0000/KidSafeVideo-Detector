@@ -207,6 +207,8 @@ function MetricsModal({ modelId, onClose }) {
     if (!data) return null;
 
     const { model, epochs, summary } = data;
+    // Held-out test split (evaluated once with the best-validation checkpoint); null for old models.
+    const testMetrics = data.test || null;
     const modelTypeLabel = getModelTypeLabel(model.model_type);
     const encoderModeLabel = getEncoderModeLabel(model.mode);
     const versionLabel = getVersionLabel(model.version);
@@ -335,15 +337,27 @@ function MetricsModal({ modelId, onClose }) {
                             <div className="summary-value">{summary.best_epoch}/{summary.total_epochs}</div>
                         </div>
                         <div className="summary-card">
-                            <div className="summary-label">Best Accuracy</div>
+                            <div className="summary-label">Best Val Accuracy</div>
                             <div className="summary-value">
                                 {summary.best_accuracy ? `${(summary.best_accuracy * 100).toFixed(1)}%` : 'N/A'}
                             </div>
                         </div>
                         <div className="summary-card">
-                            <div className="summary-label">Best F1</div>
+                            <div className="summary-label">Best Val F1</div>
                             <div className="summary-value">
                                 {summary.best_f1 ? summary.best_f1.toFixed(3) : 'N/A'}
+                            </div>
+                        </div>
+                        <div className="summary-card">
+                            <div className="summary-label">Test Accuracy</div>
+                            <div className="summary-value">
+                                {summary.test_accuracy != null ? `${(summary.test_accuracy * 100).toFixed(1)}%` : 'N/A'}
+                            </div>
+                        </div>
+                        <div className="summary-card">
+                            <div className="summary-label">Test F1</div>
+                            <div className="summary-value">
+                                {summary.test_f1 != null ? summary.test_f1.toFixed(3) : 'N/A'}
                             </div>
                         </div>
                         <div className="summary-card">
@@ -498,6 +512,8 @@ function MetricsModal({ modelId, onClose }) {
                             )}
                         </div>
                     )}
+
+                    <TestMetricsSection testMetrics={testMetrics} />
                 </div>
 
                 <div className="modal-footer">
@@ -506,6 +522,88 @@ function MetricsModal({ modelId, onClose }) {
                     </button>
                 </div>
             </div>
+        </div>
+    );
+}
+
+// Held-out test split metrics (read-only: the checkpoint was chosen on validation)
+function TestMetricsSection({ testMetrics }) {
+    if (!testMetrics) {
+        return (
+            <div className="best-epoch-section">
+                <h3>Test Set Metrics</h3>
+                <p className="cm-instruction">
+                    No test-set evaluation stored for this model (it was trained before test metrics were saved).
+                </p>
+            </div>
+        );
+    }
+    const labels = testMetrics.labels || CLASS_NAMES;
+    const cm = testMetrics.confusion_matrix;
+    return (
+        <div className="best-epoch-section">
+            <h3>
+                Test Set Metrics ({testMetrics.n_samples} samples) · Accuracy{' '}
+                {(testMetrics.accuracy * 100).toFixed(2)}% · Macro-F1 {testMetrics.f1.toFixed(3)}
+            </h3>
+            <p className="cm-instruction">
+                Evaluated once on the held-out test split with the best-validation checkpoint.
+            </p>
+            <div className="per-class-metrics">
+                <table className="metrics-table">
+                    <thead>
+                        <tr>
+                            <th>Class</th>
+                            <th>Precision</th>
+                            <th>Recall</th>
+                            <th>F1 Score</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {Object.entries(testMetrics.per_class || {}).map(([className, m]) => (
+                            <tr key={className}>
+                                <td>{className}</td>
+                                <td>{m.precision.toFixed(3)}</td>
+                                <td>{m.recall.toFixed(3)}</td>
+                                <td>{m.f1.toFixed(3)}</td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+            {cm && (
+                <div className="cm-panel">
+                    <h4>Test Confusion Matrix</h4>
+                    <div className="cm-header">
+                        <span className="cm-label-pred">Predicted →</span>
+                    </div>
+                    <div className="cm-with-label">
+                        <span className="cm-label-true">Actual ↓</span>
+                        <table className="cm-table">
+                            <thead>
+                                <tr>
+                                    <th></th>
+                                    {labels.map((name) => (
+                                        <th key={name}>{name.substring(0, 4)}</th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {cm.map((row, i) => (
+                                    <tr key={i}>
+                                        <th>{labels[i].substring(0, 4)}</th>
+                                        {row.map((val, j) => (
+                                            <td key={j} className={`cm-cell ${i === j ? 'diagonal' : 'off-diagonal'}`}>
+                                                {val}
+                                            </td>
+                                        ))}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
@@ -534,6 +632,8 @@ function GateWeightsSection({ gateWeights, loading }) {
     }
     
     const { per_class, overall, insights, samples_processed } = gateWeights;
+    // Image + text + audio models store aud_weight; image + text models do not.
+    const hasAudio = overall?.aud_weight !== undefined && overall?.aud_weight !== null;
     
     // Prepare chart data
     const chartData = {
@@ -553,8 +653,20 @@ function GateWeightsSection({ gateWeights, loading }) {
                 borderColor: 'rgb(168, 85, 247)',
                 borderWidth: 1,
             },
+            ...(hasAudio ? [{
+                label: 'Audio Weight',
+                data: CLASS_NAMES.map(cls => (per_class[cls]?.aud_weight || 0) * 100),
+                backgroundColor: 'rgba(16, 185, 129, 0.7)',
+                borderColor: 'rgb(16, 185, 129)',
+                borderWidth: 1,
+            }] : []),
         ],
     };
+    const dominantLabel = (modality) => ({
+        image: '🖼️ Image',
+        text: '📝 Text',
+        audio: '🔊 Audio',
+    }[modality] || '⚖️ Balanced');
     
     const chartOptions = {
         responsive: true,
@@ -594,7 +706,7 @@ function GateWeightsSection({ gateWeights, loading }) {
         <div className="gate-weights-section">
             <h3>Gate Weights Analysis</h3>
             <p className="section-subtitle">
-                Shows how the model trusts image vs text features for each class 
+                Shows how the model trusts {hasAudio ? 'image, text and audio' : 'image vs text'} features for each class 
                 <span className="samples-count">({samples_processed} samples analyzed)</span>
             </p>
             
@@ -615,6 +727,7 @@ function GateWeightsSection({ gateWeights, loading }) {
                                 <th>Class</th>
                                 <th>Image %</th>
                                 <th>Text %</th>
+                                {hasAudio && <th>Audio %</th>}
                                 <th>Dominant</th>
                                 <th>Samples</th>
                             </tr>
@@ -651,10 +764,20 @@ function GateWeightsSection({ gateWeights, loading }) {
                                             </div>
                                             <span>{(stats.txt_weight * 100).toFixed(1)}%</span>
                                         </td>
+                                        {hasAudio && (
+                                            <td className="weight-cell">
+                                                <div className="weight-bar">
+                                                    <div 
+                                                        className="weight-fill aud" 
+                                                        style={{ width: `${(stats.aud_weight || 0) * 100}%` }}
+                                                    />
+                                                </div>
+                                                <span>{((stats.aud_weight || 0) * 100).toFixed(1)}%</span>
+                                            </td>
+                                        )}
                                         <td>
                                             <span className={`dominant-badge ${stats.dominant_modality}`}>
-                                                {stats.dominant_modality === 'image' ? '🖼️ Image' : 
-                                                 stats.dominant_modality === 'text' ? '📝 Text' : '⚖️ Balanced'}
+                                                {dominantLabel(stats.dominant_modality)}
                                             </span>
                                         </td>
                                         <td>{stats.count}</td>
@@ -683,6 +806,15 @@ function GateWeightsSection({ gateWeights, loading }) {
                                 <span className="stat-label">Text Weight</span>
                             </div>
                         </div>
+                        {hasAudio && (
+                            <div className="overall-stat">
+                                <span className="stat-icon">🔊</span>
+                                <div className="stat-info">
+                                    <span className="stat-value">{(overall.aud_weight * 100).toFixed(1)}%</span>
+                                    <span className="stat-label">Audio Weight</span>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </div>
                 
@@ -711,7 +843,10 @@ function GateWeightsSection({ gateWeights, loading }) {
                         <ul>
                             <li><strong>Image Weight close to 100%:</strong> Model relies heavily on visual features (frames)</li>
                             <li><strong>Text Weight close to 100%:</strong> Model relies heavily on text features (transcript/title)</li>
-                            <li><strong>Balanced (~50%):</strong> Model uses both modalities equally</li>
+                            {hasAudio && (
+                                <li><strong>Audio Weight:</strong> Share coming from sound and music features (CNN14); the three weights sum to 100%</li>
+                            )}
+                            <li><strong>Balanced:</strong> {hasAudio ? 'No modality clearly dominates' : 'Model uses both modalities equally (~50%)'}</li>
                         </ul>
                         <p><strong>Expected patterns:</strong></p>
                         <ul>

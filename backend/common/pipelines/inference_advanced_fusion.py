@@ -31,7 +31,8 @@ from common.models.advanced_fusion import (
 
 # Import pooling classes from training pipeline to avoid duplication
 from common.pipelines.train_with_advanced_fusion import (
-    AttentionPooling, MultiHeadAttentionPooling
+    AttentionPooling, MultiHeadAttentionPooling, model_modalities,
+    VideoClassifierWithAttnPool as TrainingVideoClassifier,
 )
 
 logger = logging.getLogger(__name__)
@@ -193,30 +194,50 @@ def load_advanced_fusion_models(mode='ultra_light'):
         raise ValueError(f"Model metadata missing use_multihead_pool for {fusion_artifact_path}")
 
     fusion_type = state_dict.get('fusion_type', fusion_type)
+    use_audio = 'aud' in model_modalities(training_config)
     
     # Initialize VideoClassifierWithAttnPool (matching training architecture)
-    logger.info(f"Loading {fusion_type} fusion model...")
+    logger.info(f"Loading {fusion_type} fusion model (audio={use_audio})...")
     
-    fusion_model = VideoClassifierWithAttnPool(
-        d_img=d_img,
-        d_txt=d_txt,
-        d_fused=d_fused,
-        dropout=0.0,  # No dropout for inference
-        use_multihead_pool=use_multihead_pool,
-        num_heads=training_config.get('num_heads', 4),
-        num_layers=training_config.get('num_layers', 1),
-        fusion_type=fusion_type,
-    )
+    if use_audio:
+        # Image + text + audio models are built with the training class, which owns
+        # the 3-modality gated head and the audio attention pool.
+        fusion_model = TrainingVideoClassifier(
+            d_img=d_img,
+            d_txt=d_txt,
+            d_fused=d_fused,
+            dropout=0.0,
+            num_heads=training_config.get('num_heads', 4),
+            num_layers=training_config.get('num_layers', 1),
+            use_multihead_pool=use_multihead_pool,
+            fusion_type=fusion_type,
+            use_audio=True,
+            d_aud=int(training_config.get('d_aud', 2048)),
+        )
+    else:
+        fusion_model = VideoClassifierWithAttnPool(
+            d_img=d_img,
+            d_txt=d_txt,
+            d_fused=d_fused,
+            dropout=0.0,  # No dropout for inference
+            use_multihead_pool=use_multihead_pool,
+            num_heads=training_config.get('num_heads', 4),
+            num_layers=training_config.get('num_layers', 1),
+            fusion_type=fusion_type,
+        )
     
     # Load weights
     # The saved state_dict has structure:
-    # {'img_attn_pool': {...}, 'txt_attn_pool': {...}, 'fusion': {...}}
+    # {'img_attn_pool': {...}, 'txt_attn_pool': {...}, ['aud_attn_pool': {...},] 'fusion': {...}}
     if 'img_attn_pool' in state_dict:
         fusion_model.img_attn_pool.load_state_dict(state_dict['img_attn_pool'])
         logger.info("  Loaded img_attn_pool")
     if 'txt_attn_pool' in state_dict:
         fusion_model.txt_attn_pool.load_state_dict(state_dict['txt_attn_pool'])
         logger.info("  Loaded txt_attn_pool")
+    if use_audio:
+        fusion_model.aud_attn_pool.load_state_dict(state_dict['aud_attn_pool'])
+        logger.info("  Loaded aud_attn_pool")
     if 'fusion' in state_dict:
         fusion_model.fusion.load_state_dict(state_dict['fusion'])
         logger.info(f"  Loaded fusion ({fusion_type})")
@@ -234,6 +255,7 @@ def load_advanced_fusion_models(mode='ultra_light'):
         'device': device,
         'd_img': d_img,
         'd_txt': d_txt,
+        'use_audio': use_audio,
         'artifact_path': fusion_artifact_path,
     }
 
@@ -313,7 +335,12 @@ def predict_advanced_fusion(video_id: str, models: Dict, sample_id: str = None) 
                 txt_embs = torch.zeros(1, NUM_TRANSCRIPT_CHUNKS, d_txt).to(device)
             
             # VideoClassifierWithAttnPool forward: (batch, seq, dim) -> logits
-            logits = fusion_model(img_embs, txt_embs)  # (1, num_classes)
+            if models.get('use_audio'):
+                from common.data.audio_embedding import get_audio_tensor
+                aud_embs = get_audio_tensor(video_id).unsqueeze(0).to(device)  # (1, 16, d_aud)
+                logits = fusion_model(img_embs, txt_embs, aud_embs)
+            else:
+                logits = fusion_model(img_embs, txt_embs)  # (1, num_classes)
             
             probs = torch.softmax(logits, dim=1)[0]
             pred_idx = torch.argmax(probs).item()

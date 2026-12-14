@@ -410,20 +410,6 @@ main {
     text-align: center;
 }
 
-.how__num {
-    position: absolute;
-    top: -14px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    background: var(--yellow);
-    font-weight: 800;
-    display: grid;
-    place-items: center;
-}
-
 .how__emoji {
     font-size: 44px;
     display: block;
@@ -439,6 +425,49 @@ main {
     margin: 0;
 }
 
+/* Stages: one yellow tag on the card edge, dashed line linking the tags */
+.how .section-title {
+    margin-bottom: 30px;
+}
+
+.how__step {
+    border: 2px solid var(--line);
+    box-shadow: 0 5px 0 var(--line), 0 12px 26px rgba(43, 58, 103, 0.1);
+    padding-top: 34px;
+}
+
+.how__stage {
+    position: absolute;
+    top: -17px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 4px 16px;
+    border-radius: 999px;
+    background: var(--yellow);
+    box-shadow: 0 3px 0 var(--yellow-dark);
+    color: var(--ink);
+    font-size: 15px;
+    font-weight: 800;
+    white-space: nowrap;
+    z-index: 1;
+}
+
+@media (min-width: 760px) {
+    .how__list {
+        grid-template-columns: repeat(3, 1fr);
+        gap: 28px;
+    }
+
+    /* Dashed line from this card's tag to the next card's tag */
+    .how__step:not(:last-child)::after {
+        content: '';
+        position: absolute;
+        top: -2px;
+        left: calc(50% + 70px);
+        width: calc(100% - 140px + 28px + 4px);
+        border-top: 3px dashed var(--yellow-dark);
+    }
+}
 /* Results */
 .results__head {
     display: flex;

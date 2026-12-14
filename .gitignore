@@ -83,7 +83,8 @@ frontend/node_modules/
 frontend/dist/
 frontend/.vite/
 
-# kid web
+# kid web (the Python "lib/" rule above would otherwise hide web/src/lib)
+!web/src/lib/
 web/node_modules/
 web/dist/
 web/.vite/

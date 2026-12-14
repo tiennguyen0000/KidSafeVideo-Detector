@@ -27,7 +27,7 @@ function HowItWorks() {
             <ol className="how__list">
                 {steps.map((s, i) => (
                     <li key={s.title} className="how__step">
-                        <span className="how__num" aria-hidden="true">{i + 1}</span>
+                        <span className="how__stage">Giai đoạn {i + 1}</span>
                         <span className="how__emoji" aria-hidden="true">{s.emoji}</span>
                         <h3>{s.title}</h3>
                         <p>{s.text}</p>

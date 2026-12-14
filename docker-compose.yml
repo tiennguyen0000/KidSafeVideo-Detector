@@ -385,7 +385,7 @@ services:
       - airflow-logs:/opt/airflow/logs
       - airflow-cache:/home/airflow/.cache
     ports:
-      - "8081:8080"
+      - "8085:8080"
     healthcheck:
       test: ["CMD-SHELL", "curl --fail http://localhost:8080/health || exit 1"]
       interval: 30s

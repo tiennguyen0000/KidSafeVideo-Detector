@@ -769,6 +769,19 @@ class DatabaseClient:
         """
         self.execute(upsert_query, (model_id, split, Json(gate_weights), analyzed_at))
     
+    def save_test_metrics(self, model_id: int, test_metrics: Dict) -> None:
+        """Store held-out test-split metrics under model_registry.metrics['test'].
+
+        The top-level metrics keys stay the best-epoch validation metrics (used for
+        checkpoint selection); 'test' holds the final evaluation on the test split.
+        """
+        result = self.execute("SELECT metrics FROM model_registry WHERE id = %s", (model_id,), fetch=True)
+        if not result:
+            return
+        current_metrics = result[0].get('metrics') or {}
+        current_metrics['test'] = {**test_metrics, 'evaluated_at': datetime.now().isoformat()}
+        self.execute("UPDATE model_registry SET metrics = %s WHERE id = %s", (Json(current_metrics), model_id))
+
     def get_gate_weights(self, model_id: int) -> Optional[Dict]:
         """Get gate weights analysis for a model.
         

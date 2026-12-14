@@ -773,7 +773,7 @@ async def trigger_training(
 ):
     """Trigger the Spark-backed training pipeline.
 
-    use_audio=true trains the image + text + audio gated model (ultra_light, gated only).
+    use_audio=true trains the image + text + audio gated model (gated only, both modes).
     """
     # Validate mode
     valid_modes = list(VALID_MODES)
@@ -793,10 +793,10 @@ async def trigger_training(
 
     skip_cached = parse_bool_form(skip_precompute_if_cached, default=False)
     with_audio = parse_bool_form(use_audio, default=False)
-    if with_audio and (mode != "ultra_light" or fusion_type != "gated"):
+    if with_audio and fusion_type != "gated":
         raise HTTPException(
             status_code=400,
-            detail="use_audio is only supported for mode=ultra_light with fusion_type=gated",
+            detail="use_audio is only supported with fusion_type=gated",
         )
 
     conf = {
@@ -924,6 +924,8 @@ async def get_model_metrics(model_id: int):
             for epoch, data in sorted(epochs_data.items())
         ]
         
+        registry_metrics = model_info.get('metrics') or {}
+        test_metrics = registry_metrics.get('test') if isinstance(registry_metrics.get('test'), dict) else None
         return {
             "model": model_info,
             "epochs": epochs_list,
@@ -931,9 +933,14 @@ async def get_model_metrics(model_id: int):
                 "best_epoch": model_info.get('best_epoch'),
                 "total_epochs": model_info.get('total_epochs'),
                 "training_time_seconds": model_info.get('training_time_seconds'),
-                "best_accuracy": model_info.get('metrics', {}).get('accuracy') if model_info.get('metrics') else None,
-                "best_f1": model_info.get('metrics', {}).get('f1') if model_info.get('metrics') else None,
-            }
+                # Best-epoch validation metrics (used to select the checkpoint)
+                "best_accuracy": registry_metrics.get('accuracy'),
+                "best_f1": registry_metrics.get('f1'),
+                # Held-out test split, evaluated once with the selected checkpoint
+                "test_accuracy": test_metrics.get('accuracy') if test_metrics else None,
+                "test_f1": test_metrics.get('f1') if test_metrics else None,
+            },
+            "test": test_metrics,
         }
     except HTTPException:
         raise

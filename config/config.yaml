@@ -36,6 +36,10 @@ models:
     image_embedding_dim: 2048  # ResNet50 raw output (no dim_reducer for max info)
     hidden_dim: 512
     num_classes: 4
+    # Same audio branch as ultra_light: the CNN14 cache (embeddings_audio/cnn14/) is per
+    # video and mode-independent, so balanced reuses it without recomputing.
+    audio_encoder: cnn14
+    audio_embedding_dim: 2048
 
 fusion:
   default_weights:

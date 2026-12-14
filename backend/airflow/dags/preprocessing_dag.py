@@ -1022,8 +1022,9 @@ def extract_audio_embeddings(**context):
     logger.info("EXTRACTING AUDIO EMBEDDINGS")
     logger.info("=" * 80)
 
-    if not config.get('models.ultra_light.audio_encoder'):
-        logger.info("Audio encoder not configured (models.ultra_light.audio_encoder); skipping")
+    # The audio cache is shared by both modes: compute it when any mode configures audio.
+    if not any(config.get(f'models.{m}.audio_encoder') for m in ('ultra_light', 'balanced')):
+        logger.info("Audio encoder not configured (models.<mode>.audio_encoder); skipping")
         return 0
 
     train_plan = context['task_instance'].xcom_pull(task_ids='pre_augmentation_sample', key='sample_plan') or []

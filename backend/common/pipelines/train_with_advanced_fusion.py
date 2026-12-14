@@ -65,7 +65,9 @@ NUM_FRAMES = 16      # Matches preprocessing
 NUM_CHUNKS = 5       # Matches preprocessing
 NUM_AUDIO_SEGMENTS = 16  # Matches common/data/audio_embedding.py
 D_AUDIO_DEFAULT = 2048   # PANNs CNN14 embedding size
-AUDIO_MODES = {'ultra_light'}  # Modes for which the audio branch is supported
+# Modes for which the audio branch is supported. Audio embeddings are per video and
+# mode-independent (embeddings_audio/cnn14/), so both modes share the same cache.
+AUDIO_MODES = {'ultra_light', 'balanced'}
 
 
 def model_modalities(training_config: Dict | None) -> List[str]:
@@ -118,7 +120,7 @@ def normalize_fusion_type(fusion_type: str) -> str:
 # MIXUP AUGMENTATION (at embedding level)
 # ============================================================================
 def mixup_embeddings(img_embs: torch.Tensor, txt_embs: torch.Tensor, labels: torch.Tensor, 
-                     alpha: float = 0.4) -> tuple:
+                     alpha: float = 0.4, aud_embs: torch.Tensor = None) -> tuple:
     """
     Apply Mixup augmentation at the embedding level.
     
@@ -130,9 +132,12 @@ def mixup_embeddings(img_embs: torch.Tensor, txt_embs: torch.Tensor, labels: tor
         txt_embs: (batch, seq_len, d_txt) text embeddings
         labels: (batch,) integer class labels
         alpha: Beta distribution parameter (higher = more mixing)
+        aud_embs: optional (batch, seq_len, d_aud) audio embeddings, mixed with the
+                  same lambda and permutation as image and text
     
     Returns:
-        mixed_img_embs, mixed_txt_embs, labels_a, labels_b, lam
+        mixed_img_embs, mixed_txt_embs, mixed_aud_embs (None without audio),
+        labels_a, labels_b, lam
     """
     if alpha > 0:
         lam = np.random.beta(alpha, alpha)
@@ -145,11 +150,12 @@ def mixup_embeddings(img_embs: torch.Tensor, txt_embs: torch.Tensor, labels: tor
     # Mix embeddings
     mixed_img = lam * img_embs + (1 - lam) * img_embs[index]
     mixed_txt = lam * txt_embs + (1 - lam) * txt_embs[index]
+    mixed_aud = lam * aud_embs + (1 - lam) * aud_embs[index] if aud_embs is not None else None
     
     # Get both sets of labels for loss computation
     labels_a, labels_b = labels, labels[index]
     
-    return mixed_img, mixed_txt, labels_a, labels_b, lam
+    return mixed_img, mixed_txt, mixed_aud, labels_a, labels_b, lam
 
 
 def mixup_criterion(pred: torch.Tensor, labels_a: torch.Tensor, labels_b: torch.Tensor, 
@@ -318,6 +324,18 @@ class Metrics:
         }
 
 
+def test_metrics_payload(m: 'Metrics', n_samples: int) -> Dict:
+    """JSON-serialisable test metrics stored in model_registry.metrics['test']."""
+    return {
+        'accuracy': float(m.accuracy), 'precision': float(m.precision),
+        'recall': float(m.recall), 'f1': float(m.f1), 'loss': float(m.loss),
+        'per_class': {k: {kk: float(vv) for kk, vv in v.items()} for k, v in (m.per_class or {}).items()},
+        'confusion_matrix': np.asarray(m.confusion_matrix).astype(int).tolist(),
+        'labels': list(LABELS),
+        'n_samples': int(n_samples),
+    }
+
+
 def compute_metrics(y_true: List[int], y_pred: List[int], loss: float) -> Metrics:
     y_true, y_pred = np.array(y_true), np.array(y_pred)
     accuracy = (y_true == y_pred).mean()
@@ -395,20 +413,21 @@ def print_config(cfg: Dict):
     for k, v in cfg.items():
         print(f"  {k:20s}: {v}")
 
-def print_metrics_table(train_m: Metrics, val_m: Metrics):
+def print_metrics_table(train_m: Metrics, val_m: Metrics,
+                        left_label: str = 'Train', right_label: str = 'Val'):
     gap = train_m.accuracy - val_m.accuracy
     gap_str = f"{gap:+.3f} {'⚠️ OVERFIT' if gap > 0.10 else '✅'}"
     
     print(f"\n┌{'─'*68}┐")
-    print(f"│ {'Metric':<15} │ {'Train':>12} │ {'Val':>12} │ {'Gap':>20} │")
+    print(f"│ {'Metric':<15} │ {left_label:>12} │ {right_label:>12} │ {'Gap':>20} │")
     print(f"├{'─'*68}┤")
     print(f"│ {'Loss':<15} │ {train_m.loss:>12.4f} │ {val_m.loss:>12.4f} │ {'':<20} │")
     print(f"│ {'Accuracy':<15} │ {train_m.accuracy:>12.3f} │ {val_m.accuracy:>12.3f} │ {gap_str:<20} │")
     print(f"│ {'F1 Score':<15} │ {train_m.f1:>12.3f} │ {val_m.f1:>12.3f} │ {'':<20} │")
     print(f"└{'─'*68}┘")
 
-def print_per_class(metrics: Metrics):
-    print(f"\n  Validation Per-Class:")
+def print_per_class(metrics: Metrics, split_name: str = 'Validation'):
+    print(f"\n  {split_name} Per-Class:")
     print(f"  ┌{'─'*50}┐")
     print(f"  │ {'Class':<12} │ {'Prec':>8} │ {'Recall':>8} │ {'F1':>8} │")
     print(f"  ├{'─'*50}┤")
@@ -1157,8 +1176,8 @@ class VideoClassifierWithAttnPool(nn.Module):
         self.use_audio = bool(use_audio)
         self.d_aud = d_aud
         self.modalities = ['img', 'txt', 'aud'] if self.use_audio else ['img', 'txt']
-        if self.use_audio and (self.fusion_type != 'gated' or use_multihead_pool):
-            raise ValueError("Audio is only supported with fusion_type='gated' and simple attention pooling")
+        if self.use_audio and self.fusion_type != 'gated':
+            raise ValueError("Audio is only supported with fusion_type='gated'")
         
         # Attention pooling layers (TRAINABLE)
         # Use MultiHead for high-dimensional embeddings (balanced mode)
@@ -1179,7 +1198,13 @@ class VideoClassifierWithAttnPool(nn.Module):
         # signature so the training/evaluation code remains shared.
         if self.use_audio:
             # Image + text + audio: N-modality gated fusion (validated with 5-fold CV).
-            self.aud_attn_pool = AttentionPooling(d_aud)
+            # The audio pool follows the image/text pools: multi-head in balanced mode.
+            if use_multihead_pool:
+                aud_heads = min(num_heads, self._find_valid_heads(d_aud, max_heads=8))
+                self.aud_attn_pool = MultiHeadAttentionPooling(d_aud, num_heads=aud_heads, dropout=dropout)
+                logger.info(f"Using MultiHeadAttentionPooling for audio: aud_heads={aud_heads}")
+            else:
+                self.aud_attn_pool = AttentionPooling(d_aud)
             self.fusion = MultiModalGatedFusionClassifier(
                 dims={'img': d_img, 'txt': d_txt, 'aud': d_aud},
                 modalities=('img', 'txt', 'aud'),
@@ -1306,13 +1331,13 @@ def run_epoch(model, loader, optimizer, device, training: bool,
         y = batch['y'].to(device)
         
         if training:
-            # Apply Mixup augmentation (embedding-level). Balanced mode only; audio
-            # models are ultra_light only, so mixup never sees audio.
-            if use_mixup and aud_embs is None and np.random.random() > 0.3:  # 70% chance to apply mixup
-                mixed_img, mixed_txt, y_a, y_b, lam = mixup_embeddings(
-                    img_embs, txt_embs, y, alpha=mixup_alpha
+            # Apply Mixup augmentation (embedding-level, balanced mode). Audio, when
+            # present, is mixed with the same lambda and permutation.
+            if use_mixup and np.random.random() > 0.3:  # 70% chance to apply mixup
+                mixed_img, mixed_txt, mixed_aud, y_a, y_b, lam = mixup_embeddings(
+                    img_embs, txt_embs, y, alpha=mixup_alpha, aud_embs=aud_embs
                 )
-                logits = model(mixed_img, mixed_txt)
+                logits = model(mixed_img, mixed_txt, mixed_aud)
                 loss = mixup_criterion(logits, y_a, y_b, lam, label_smoothing)
             else:
                 logits = model(img_embs, txt_embs, aud_embs)
@@ -1651,8 +1676,8 @@ def train_with_advanced_fusion(
     Train video classifier with AttentionPooling + a selected fusion/baseline head.
 
     use_audio=True adds a third modality (PANNs CNN14 audio embeddings, per video)
-    and trains an image + text + audio gated fusion head. Only for fusion_type='gated'
-    in ultra_light mode. The model keeps model_type='fusion_gated'; training_config
+    and trains an image + text + audio gated fusion head. Only for fusion_type='gated';
+    supported in both modes (the audio cache is shared). The model keeps model_type='fusion_gated'; training_config
     stores modalities=['img','txt','aud'] so loaders rebuild the right architecture.
     
     Architecture:
@@ -1982,9 +2007,15 @@ def train_with_advanced_fusion(
             use_mixup=False,
         )
         print_header("TEST RESULTS")
-        print_metrics_table(best_metrics, test_m)
-        print_per_class(test_m)
+        # Left column: best-epoch validation (checkpoint selection); right column: held-out test.
+        print_metrics_table(best_metrics, test_m, left_label='Val (best)', right_label='Test')
+        print_per_class(test_m, split_name='Test')
         print_confusion_matrix(test_m.confusion_matrix)
+        try:
+            db.save_test_metrics(model_id, test_metrics_payload(test_m, len(test_samples)))
+            print(f"  ✅ Test metrics saved for model_id={model_id}")
+        except Exception as e:  # never fail a finished training run because of this
+            logger.warning(f"Could not save test metrics for model_id={model_id}: {e}")
 
     return model_id
 
@@ -2021,7 +2052,7 @@ if __name__ == '__main__':
     p.add_argument(
         '--use-audio',
         action='store_true',
-        help='Add the audio modality (CNN14); gated fusion, ultra_light only',
+        help='Add the audio modality (CNN14); gated fusion only, both modes',
     )
     args = p.parse_args()
     

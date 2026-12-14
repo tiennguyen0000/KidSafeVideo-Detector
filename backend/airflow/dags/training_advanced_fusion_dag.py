@@ -102,6 +102,16 @@ def load_training_request(**context):
     else:
         raise ValueError(f"No Kafka training task available for mode={mode}")
 
+    # The topic may still hold an older request for this mode. The job that triggered this
+    # run (dag_run.conf job_id) wins: its config is read from the durable training_jobs table.
+    if expected_job_id and message.get('job_id') != expected_job_id:
+        job = db.get_training_job(expected_job_id)
+        if not job or job.get('mode') != mode:
+            raise ValueError(f"Triggered training job {expected_job_id} not found for mode={mode}")
+        logger.warning("Kafka returned job %s but this run was triggered for %s; using the triggered job",
+                       message.get('job_id'), expected_job_id)
+        message = {'job_id': expected_job_id, 'config': job.get('config') or {}}
+
     job_id = message.get('job_id')
     if not job_id:
         raise ValueError("Kafka training task is missing job_id")
@@ -241,8 +251,8 @@ def _train_with_head(**context):
     num_layers = int(conf.get('num_layers', 1))
     skip_precompute_if_cached = parse_bool(conf.get('skip_precompute_if_cached'), default=False)
     use_audio = parse_bool(conf.get('use_audio'), default=False)
-    if use_audio and (fusion_type != 'gated' or mode != 'ultra_light'):
-        raise ValueError("use_audio is only supported for fusion_type='gated' in ultra_light mode")
+    if use_audio and fusion_type != 'gated':
+        raise ValueError("use_audio is only supported for fusion_type='gated'")
     distributed_backend = conf.get('distributed_backend', 'spark')
     if distributed_backend != 'spark':
         raise ValueError("Spark is the only supported training backend")

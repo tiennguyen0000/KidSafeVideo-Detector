@@ -207,6 +207,8 @@ function MetricsModal({ modelId, onClose }) {
     if (!data) return null;
 
     const { model, epochs, summary } = data;
+    // Held-out test split (evaluated once with the best-validation checkpoint); null for old models.
+    const testMetrics = data.test || null;
     const modelTypeLabel = getModelTypeLabel(model.model_type);
     const encoderModeLabel = getEncoderModeLabel(model.mode);
     const versionLabel = getVersionLabel(model.version);
@@ -335,15 +337,27 @@ function MetricsModal({ modelId, onClose }) {
                             <div className="summary-value">{summary.best_epoch}/{summary.total_epochs}</div>
                         </div>
                         <div className="summary-card">
-                            <div className="summary-label">Best Accuracy</div>
+                            <div className="summary-label">Best Val Accuracy</div>
                             <div className="summary-value">
                                 {summary.best_accuracy ? `${(summary.best_accuracy * 100).toFixed(1)}%` : 'N/A'}
                             </div>
                         </div>
                         <div className="summary-card">
-                            <div className="summary-label">Best F1</div>
+                            <div className="summary-label">Best Val F1</div>
                             <div className="summary-value">
                                 {summary.best_f1 ? summary.best_f1.toFixed(3) : 'N/A'}
+                            </div>
+                        </div>
+                        <div className="summary-card">
+                            <div className="summary-label">Test Accuracy</div>
+                            <div className="summary-value">
+                                {summary.test_accuracy != null ? `${(summary.test_accuracy * 100).toFixed(1)}%` : 'N/A'}
+                            </div>
+                        </div>
+                        <div className="summary-card">
+                            <div className="summary-label">Test F1</div>
+                            <div className="summary-value">
+                                {summary.test_f1 != null ? summary.test_f1.toFixed(3) : 'N/A'}
                             </div>
                         </div>
                         <div className="summary-card">
@@ -498,6 +512,8 @@ function MetricsModal({ modelId, onClose }) {
                             )}
                         </div>
                     )}
+
+                    <TestMetricsSection testMetrics={testMetrics} />
                 </div>
 
                 <div className="modal-footer">
@@ -506,6 +522,88 @@ function MetricsModal({ modelId, onClose }) {
                     </button>
                 </div>
             </div>
+        </div>
+    );
+}
+
+// Held-out test split metrics (read-only: the checkpoint was chosen on validation)
+function TestMetricsSection({ testMetrics }) {
+    if (!testMetrics) {
+        return (
+            <div className="best-epoch-section">
+                <h3>Test Set Metrics</h3>
+                <p className="cm-instruction">
+                    No test-set evaluation stored for this model (it was trained before test metrics were saved).
+                </p>
+            </div>
+        );
+    }
+    const labels = testMetrics.labels || CLASS_NAMES;
+    const cm = testMetrics.confusion_matrix;
+    return (
+        <div className="best-epoch-section">
+            <h3>
+                Test Set Metrics ({testMetrics.n_samples} samples) · Accuracy{' '}
+                {(testMetrics.accuracy * 100).toFixed(2)}% · Macro-F1 {testMetrics.f1.toFixed(3)}
+            </h3>
+            <p className="cm-instruction">
+                Evaluated once on the held-out test split with the best-validation checkpoint.
+            </p>
+            <div className="per-class-metrics">
+                <table className="metrics-table">
+                    <thead>
+                        <tr>
+                            <th>Class</th>
+                            <th>Precision</th>
+                            <th>Recall</th>
+                            <th>F1 Score</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {Object.entries(testMetrics.per_class || {}).map(([className, m]) => (
+                            <tr key={className}>
+                                <td>{className}</td>
+                                <td>{m.precision.toFixed(3)}</td>
+                                <td>{m.recall.toFixed(3)}</td>
+                                <td>{m.f1.toFixed(3)}</td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+            {cm && (
+                <div className="cm-panel">
+                    <h4>Test Confusion Matrix</h4>
+                    <div className="cm-header">
+                        <span className="cm-label-pred">Predicted →</span>
+                    </div>
+                    <div className="cm-with-label">
+                        <span className="cm-label-true">Actual ↓</span>
+                        <table className="cm-table">
+                            <thead>
+                                <tr>
+                                    <th></th>
+                                    {labels.map((name) => (
+                                        <th key={name}>{name.substring(0, 4)}</th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {cm.map((row, i) => (
+                                    <tr key={i}>
+                                        <th>{labels[i].substring(0, 4)}</th>
+                                        {row.map((val, j) => (
+                                            <td key={j} className={`cm-cell ${i === j ? 'diagonal' : 'off-diagonal'}`}>
+                                                {val}
+                                            </td>
+                                        ))}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

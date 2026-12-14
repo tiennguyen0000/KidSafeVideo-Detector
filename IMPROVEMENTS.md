@@ -8,7 +8,7 @@ Quy ước đánh giá: chọn mô hình/cấu hình theo **val**, chỉ báo c�
 
 | # | Thay đổi | Loại | Tác động đo được |
 | --- | --- | --- | --- |
-| 1 | Làm sạch transcript (lọc câu Whisper bịa ra) | Dữ liệu | +0,6 điểm test (81,29 → 81,90) |
+| 1 | Làm sạch transcript (lọc câu Whisper bịa ra) | Dữ liệu | Khoảng +0,5 điểm test (81,13 → trung bình 81,6), nằm trong dao động giữa các lần chạy |
 | 2 | Bỏ lớp `dim_reducer` cố định | Mô hình | +1,0 điểm test (81,6 → 82,6) |
 | 3 | Sửa frame đen ở video ngắn | Dữ liệu | Không đổi accuracy; dữ liệu nhất quán với inference |
 | 4 | Thêm nhánh âm thanh (PANNs CNN14) + Gated 3 nhánh | Mô hình | +0,9 acc, +1,1 macro-F1 (5-fold CV, 5/5 fold tốt hơn) |
@@ -19,7 +19,7 @@ Kết quả cuối (5 seed, test):
 
 | Cấu hình | Test accuracy | Test macro-F1 |
 | --- | --- | --- |
-| Báo cáo gốc (Gated, ảnh + text) | 81,35% | — |
+| Báo cáo gốc (Gated, ảnh + text, 1 lần chạy) | 80,83% | 0,8135 |
 | Gated (ảnh + text), sau cải tiến 1–3 | 81,81 ± 0,72% | 0,825 ± 0,007 |
 | **Gated + âm thanh** | **83,13 ± 0,73%** | **0,837 ± 0,007** |
 
@@ -33,7 +33,7 @@ Mô hình đang chạy production: model 12 (`v_gated_av_20261122_130546`), val 
 
 **Đã làm.** Cập nhật `data/raw/labels.csv` với transcript STT mới, rồi chạy `backend/scripts/refresh_transcripts.py` để cập nhật có chọn lọc: 836 video / 1.208 sample. Chỉ tính lại embedding text của các sample đó, không ingest lại toàn bộ.
 
-**Kết quả.** Gated test 81,29% → 81,90% (model 5 → model 2, cùng cấu hình mô hình cũ).
+**Kết quả.** Gated test 81,13% (model 1, transcript cũ) → 81,90% và 81,29% (model 2 và 5, transcript mới, cùng cấu hình). Trung bình tăng khoảng 0,5 điểm, nhưng hai lần chạy cùng cấu hình đã lệch nhau 0,6 điểm, nên mức tăng chưa tách được khỏi dao động. Giá trị chính của bước này là loại nhiễu rõ ràng khỏi dữ liệu.
 
 ## 2. Bỏ lớp `dim_reducer`
 

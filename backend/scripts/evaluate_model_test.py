@@ -32,6 +32,7 @@ from common.pipelines.train_with_advanced_fusion import (  # noqa: E402
     compute_metrics,
     model_modalities,
     precompute_embeddings,
+    test_metrics_payload,
 )
 
 REPORT_DIR = "/opt/airflow/data/reports"
@@ -90,7 +91,11 @@ def main() -> None:
     parser.add_argument("--model-id", type=int, required=True)
     parser.add_argument("--split", default="test", choices=["train", "val", "test"])
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--save", action="store_true",
+                        help="Store the test metrics in model_registry.metrics['test'] (shown in View Metrics)")
     args = parser.parse_args()
+    if args.save and args.split != "test":
+        raise SystemExit("--save only applies to --split test")
 
     info, mode, d_img, d_txt, model = load_model(args.model_id)
     print(f"Model {info['id']}: {info['model_type']} {info['version']} (mode={mode})")
@@ -146,6 +151,10 @@ def main() -> None:
             "confusion_matrix": m.confusion_matrix.tolist(),
         }, f, indent=2)
     print(f"\nSaved: {out}  (on host: data/reports/)")
+
+    if args.save:
+        db.save_test_metrics(info["id"], test_metrics_payload(m, len(samples)))
+        print(f"Stored test metrics in model_registry for model_id={info['id']}")
 
 
 if __name__ == "__main__":

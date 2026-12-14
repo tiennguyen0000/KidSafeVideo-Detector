@@ -26,10 +26,9 @@ export const PIPELINES = {
         modelType: 'fusion_gated',
         models: ['EfficientNet-B0', 'SentenceBERT Tiny', 'PANNs CNN14 (audio)'],
         fusion: 'GMU 3 nhánh (ảnh + transcript + âm thanh)',
-        description: 'Thêm nhánh âm thanh (tiếng động, nhạc nền) vào gated fusion. Chỉ hỗ trợ Ultra-Light',
+        description: 'Thêm nhánh âm thanh (tiếng động, nhạc nền) vào gated fusion. Hỗ trợ cả Ultra-Light và Balanced',
         tone: 'success',
         useAudio: true,
-        onlyModes: ['ultra_light'],
     },
     imageOnly: {
         id: 'imageOnly',

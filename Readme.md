@@ -24,8 +24,9 @@ Danh sách các cải tiến so với phiên bản trong báo cáo, kèm lý do 
 
 | Mô hình | Test accuracy | Test macro-F1 |
 | --- | --- | --- |
-| Image Only | 75,20% | 0,756 |
-| Text Only | 72,24% | 0,727 |
+| Image Only, 5 seed | 74,94 ± 0,79% | 0,753 ± 0,008 |
+| Text Only, 5 seed | 72,73 ± 0,71% | 0,734 ± 0,008 |
+| Average Fusion (ảnh + text), 5 seed | 81,66 ± 0,92% | 0,823 ± 0,008 |
 | Gated Fusion (ảnh + text), 5 seed | 81,81 ± 0,72% | 0,825 ± 0,007 |
 | **Gated Fusion + âm thanh**, 5 seed | **83,13 ± 0,73%** | **0,837 ± 0,007** |
 

@@ -14,9 +14,11 @@ Variants (--variants, comma separated):
     tanh       GatedFusion with tanh instead of ReLU in img_proj/txt_proj (original GMU)
     temporal   frames: Linear 1280->256 + positional emb + 1 Transformer layer, then AttnPool
     textquery  frames pooled with attention whose query comes from the pooled text
+    head:<t>   production baseline head, t in image_only, text_only, average
     mm:<mods>  N-modality gated fusion over any subset of img, txt, aud joined by '+',
                e.g. mm:img+txt (sanity check vs baseline), mm:img+txt+aud, mm:img+aud,
                mm:txt+aud, mm:aud (audio only)
+    mmavg:<mods> same as mm:<mods> but with fixed equal weights 1/M (average fusion, no gate)
 
 Audio embeddings come from scripts/extract_audio_embeddings.py (PANNs CNN14,
 [16, 2048] per video). They are loaded only when an mm:* variant uses 'aud'.
@@ -212,9 +214,10 @@ class MultiGatedModel(nn.Module):
     with M=1 it reduces to a single-modality baseline.
     """
 
-    def __init__(self, mods, dims, d_fused=256, dropout=0.3):
+    def __init__(self, mods, dims, d_fused=256, dropout=0.3, fixed_average=False):
         super().__init__()
         self.mods = mods
+        self.fixed_average = fixed_average  # True: equal 1/M weights (average fusion), no learned gate
         self.pools = nn.ModuleDict({m: AttentionPooling(dims[m]) for m in mods})
         self.projs = nn.ModuleDict({
             m: nn.Sequential(nn.Linear(dims[m], d_fused), nn.LayerNorm(d_fused), nn.ReLU(), nn.Dropout(dropout))
@@ -224,7 +227,7 @@ class MultiGatedModel(nn.Module):
         self.gate = nn.Sequential(
             nn.Linear(d_fused * M, d_fused), nn.ReLU(), nn.Dropout(dropout / 2),
             nn.Linear(d_fused, d_fused * M),
-        ) if M > 1 else None
+        ) if M > 1 and not fixed_average else None
         self.classifier = nn.Sequential(
             nn.Linear(d_fused, d_fused // 2), nn.ReLU(), nn.Dropout(dropout),
             nn.Linear(d_fused // 2, NUM_CLASSES),
@@ -240,7 +243,8 @@ class MultiGatedModel(nn.Module):
         inputs = {"img": img, "txt": txt, "aud": aud}
         h = torch.stack([self.projs[m](self.pools[m](inputs[m])) for m in self.mods], dim=1)  # (B, M, d)
         if self.gate is None:
-            return h, torch.ones(h.size(0), 1, h.size(2))
+            M = len(self.mods)
+            return h, torch.full((h.size(0), M, h.size(2)), 1.0 / M)
         z = self.gate(h.flatten(1)).view(h.size(0), len(self.mods), self.d_fused).softmax(dim=1)
         return h, z
 
@@ -260,16 +264,24 @@ def build_model(variant, d_img, d_txt, d_fused=256, dropout=0.3):
             model.fusion.img_proj[2] = nn.Tanh()
             model.fusion.txt_proj[2] = nn.Tanh()
         return ImageTextAdapter(model)
+    if variant.startswith("head:"):
+        # Production heads other than gated: head:image_only, head:text_only, head:average
+        model = VideoClassifierWithAttnPool(
+            d_img=d_img, d_txt=d_txt, d_fused=d_fused, dropout=dropout, num_heads=4,
+            num_layers=1, use_multihead_pool=False, fusion_type=variant[5:],
+        )
+        return ImageTextAdapter(model)
     if variant == "temporal":
         return TemporalModel(d_img, d_txt, d_fused, dropout)
     if variant == "textquery":
         return TextQueryModel(d_img, d_txt, d_fused, dropout=dropout)
-    if variant.startswith("mm:"):
-        mods = variant[3:].split("+")
+    if variant.startswith("mm:") or variant.startswith("mmavg:"):
+        fixed = variant.startswith("mmavg:")
+        mods = variant.split(":", 1)[1].split("+")
         if not mods or any(m not in ("img", "txt", "aud") for m in mods):
             raise SystemExit(f"bad modality list in {variant}")
         dims = {"img": d_img, "txt": d_txt, "aud": D_AUDIO}
-        return MultiGatedModel(mods, dims, d_fused, dropout)
+        return MultiGatedModel(mods, dims, d_fused, dropout, fixed_average=fixed)
     raise SystemExit(f"unknown variant {variant}")
 
 
@@ -376,7 +388,8 @@ def main():
     args = parser.parse_args()
     torch.set_num_threads(args.threads)
     variants = args.variants.split(",")
-    need_audio = any(v.startswith("mm:") and "aud" in v[3:].split("+") for v in variants)
+    need_audio = any(":" in v and v.split(":", 1)[0] in ("mm", "mmavg") and "aud" in v.split(":", 1)[1].split("+")
+                     for v in variants)
 
     mode = "ultra_light"
     cfg = config.models.get(mode, {})

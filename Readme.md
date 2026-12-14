@@ -19,6 +19,29 @@ Danh sách các cải tiến so với phiên bản trong báo cáo, kèm lý do 
 - Baseline để so sánh: Image Only, Text Only, Average Fusion.
 - Pipeline hoàn chỉnh: tìm kiếm/thu thập video, tiền xử lý, huấn luyện, suy luận.
 - Kiến trúc microservices: React, FastAPI, Airflow, Kafka, Spark, MinIO và PostgreSQL/Citus.
+- Web dành cho trẻ em tại `/web`: bé tìm video, hệ thống kiểm tra từng video và chỉ hiện video an toàn; phụ huynh xem lại video đã bị ẩn.
+
+## Kiến trúc hệ thống
+
+![Sơ đồ kiến trúc hệ thống VGuard4Kids](anh/sodohethong.png)
+
+Airflow điều phối các pipeline thu thập, tiền xử lý, huấn luyện và suy luận; Kafka chuyển yêu cầu giữa các bước; Spark tính embedding và chạy huấn luyện/suy luận. Video và trọng số mô hình lưu trên MinIO, metadata lưu trên PostgreSQL/Citus (1 coordinator, 4 worker). Giao diện React gọi FastAPI.
+
+## Web cho trẻ em
+
+Địa chỉ: http://localhost:3000/web
+
+**Trang chủ.** Bé gõ từ khóa hoặc chọn một chủ đề có sẵn.
+
+![Trang chủ web cho trẻ em](anh/home.png)
+
+**Kết quả tìm kiếm.** Video được tìm với YouTube Safe Search, sau đó mô hình kiểm tra từng video. Bé chỉ thấy video được dự đoán an toàn; video không phù hợp bị ẩn và chỉ hiện số lượng.
+
+![Kết quả tìm kiếm trên web cho trẻ em](anh/homewwebkhisearch.png)
+
+**Góc phụ huynh.** Mở bằng một phép tính đơn giản. Phụ huynh có thể dán link YouTube để kiểm tra, xem danh sách video đã bị ẩn kèm nhãn và độ tin cậy, và đổi chế độ mô hình.
+
+![Góc phụ huynh](anh/phuhuynhweb.png)
 
 ## Kết quả (Ultra-Light, tập test 652 mẫu)
 
@@ -35,6 +58,12 @@ Danh sách các cải tiến so với phiên bản trong báo cáo, kèm lý do 
 ## Dữ liệu
 
 ViHarm4Kids gồm **6.537 video tiếng Việt** từ TikTok, YouTube Shorts và YouTube. Video được chia **80/10/10** theo từng lớp thành train/val/test. Lớp Sexual và Superstition được nhân đôi (augmentation) trong tập train, nên số sample là train 7.103 / val 652 / test 652.
+
+![Phân bố nhãn và nền tảng nguồn của ViHarm4Kids](anh/data.png)
+
+Quy trình xây dựng bộ dữ liệu gồm hai giai đoạn: thu thập và tiền xử lý video, sau đó gán nhãn theo hướng dẫn với kiểm soát chất lượng bằng độ đồng thuận giữa người gán nhãn (IAA).
+
+<p align="center"><img src="anh/danhgiadongthuan.png" alt="Quy trình thu thập và gán nhãn dữ liệu" width="600"></p>
 
 ## Khởi chạy
 
@@ -55,9 +84,10 @@ Các dịch vụ chính:
 
 | Dịch vụ | Địa chỉ |
 | --- | --- |
-| Giao diện | http://localhost:3000 |
+| Giao diện quản trị | http://localhost:3000 |
+| Web cho trẻ em | http://localhost:3000/web |
 | FastAPI | http://localhost:8001 |
-| Airflow | http://localhost:8081 |
+| Airflow | http://localhost:8085 |
 | MinIO Console | http://localhost:9001 |
 | PostgreSQL/Citus (DBeaver, psql) | `localhost:5433` |
 
@@ -103,7 +133,9 @@ Kết quả được ghi vào `data/reports/`.
 
 ```text
 backend/       API, Airflow DAG, pipeline, mô hình và script
-frontend/      Giao diện React + Vite
+frontend/      Giao diện quản trị React + Vite
+web/           Web cho trẻ em (React + Vite, phục vụ tại /web)
+anh/           Hình minh họa dùng trong README
 config/        Cấu hình hệ thống và mô hình (config.yaml)
 docker/        Dockerfile, dependency và script khởi tạo Citus
 data/          Dữ liệu cục bộ, báo cáo thí nghiệm, trọng số CNN14 (không đưa lên Git)

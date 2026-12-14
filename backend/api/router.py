@@ -10,6 +10,7 @@ All heavy processing (video search, inference, training) is done by Airflow work
 """
 import os
 import logging
+import re
 import uuid
 from datetime import datetime
 from typing import Optional
@@ -213,6 +214,10 @@ class SearchVideosRequest(BaseModel):
     keyword: str
     video_type: str = "short"  # 'regular' hoặc 'short' (áp dụng cho YouTube)
     max_results: int = 24
+    # YouTube safeSearch: 'none' (admin, default) or 'strict' / 'moderate' (kid web at /web)
+    safe_search: str = "none"
+    # "Load more": next_page_tokens returned by /api/search-results for the previous page
+    page_tokens: dict | None = None
 
 
 class InferenceRequest(BaseModel):
@@ -265,6 +270,152 @@ async def get_statistics():
         }
 
 
+# ===== Recommendations for the kid web =====
+
+_YT_WATCH_PREFIX = "https://www.youtube.com/watch?v="
+_kid_web_table_ready = False
+
+
+def _ensure_kid_web_table() -> None:
+    """Create the kid web search log table on existing databases (see docker/init-db/08)."""
+    global _kid_web_table_ready
+    if _kid_web_table_ready:
+        return
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS kid_web_videos (
+            video_url TEXT PRIMARY KEY,
+            title TEXT,
+            keyword TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    _kid_web_table_ready = True
+
+
+def remember_kid_web_videos(videos: list, keyword: str | None) -> None:
+    """Log videos found by the kid web (safe search on), with the keyword that found them."""
+    try:
+        _ensure_kid_web_table()
+        for video in videos[:60]:
+            url = str(video.get("videoUrl") or "")
+            if not url.startswith(_YT_WATCH_PREFIX):
+                continue
+            db.execute(
+                """
+                INSERT INTO kid_web_videos (video_url, title, keyword) VALUES (%s, %s, %s)
+                ON CONFLICT (video_url) DO NOTHING
+                """,
+                (url, str(video.get("title") or "")[:300], (keyword or "")[:120]),
+            )
+    except Exception as e:  # recommendations are optional; never fail classification for them
+        logger.warning(f"Could not record kid web videos: {e}")
+
+
+_YT_SHORTS_PREFIX = "https://www.youtube.com/shorts/"
+
+# Extra guard on top of the model: titles with these words are never recommended to children,
+# even when predicted Safe (e.g. news about school violence, ghost stories, worship rituals).
+_RECO_BLOCKED_TITLE = re.compile(
+    r"bạo lực|blhđ|đánh nhau|đâm chém|giết|máu me|kinh dị|truyện ma|\bma\b|quật mộ|trùng tang"
+    r"|tâm linh|cúng|văn khấn|xã hội đen|giang hồ|ma túy|súng|18\+|sexy|gợi cảm|nhạy cảm"
+    r"|horror|violence|scary|\bkill",
+    re.IGNORECASE,
+)
+# Titles stored with broken encoding can't be checked against the word list, so skip them.
+_MOJIBAKE_TITLE = re.compile(r"Ã|Æ|áº|á»")
+
+
+def _youtube_id(url: str) -> str | None:
+    """11-character YouTube id from a watch or shorts URL, or None for other sources."""
+    for prefix in (_YT_WATCH_PREFIX, _YT_SHORTS_PREFIX):
+        if url.startswith(prefix):
+            yt_id = url[len(prefix):][:11]
+            return yt_id if len(yt_id) == 11 else None
+    return None
+
+
+@router.get("/api/recommendations")
+async def get_recommendations(mode: Optional[str] = None, limit: int = 24, min_confidence: float = 0.9):
+    """High-confidence Safe videos for the kid web home page, most confident first.
+
+    Pool: every YouTube video the system has already classified (any search). A video is shown
+    when its *latest* prediction for this mode is Safe with at least `min_confidence`, it is not
+    training data, and its title has no blocked words. Each table is queried separately
+    (no JOIN with distributed tables).
+    """
+    mode = normalize_inference_mode(mode)
+    limit = max(1, min(int(limit), 60))
+    min_confidence = max(0.5, min(float(min_confidence), 1.0))
+    try:
+        rows = db.execute(
+            """
+            SELECT video_id, y_pred, confidence, created_at FROM predictions
+            WHERE mode = %s AND (video_id LIKE %s OR video_id LIKE %s)
+            ORDER BY created_at DESC
+            LIMIT 5000
+            """,
+            (mode, _YT_WATCH_PREFIX + "%", _YT_SHORTS_PREFIX + "%"),
+            fetch=True,
+        ) or []
+
+        latest = {}
+        for row in rows:  # newest first: the first row seen per video is its latest prediction
+            latest.setdefault(row["video_id"], row)
+        safe = sorted(
+            (
+                r for r in latest.values()
+                if r["y_pred"] == "Safe" and (r["confidence"] or 0) >= min_confidence
+            ),
+            key=lambda r: r["confidence"] or 0,
+            reverse=True,
+        )
+        if not safe:
+            return {"mode": mode, "count": 0, "videos": []}
+
+        ids = [r["video_id"] for r in safe]
+        labelled = {
+            m["video_id"] for m in (db.execute(
+                "SELECT video_id FROM videos_meta WHERE video_id = ANY(%s) AND label IS NOT NULL",
+                (ids,), fetch=True,
+            ) or [])
+        }
+        candidates = [vid for vid in ids if vid not in labelled][: limit * 3]
+        titles = {
+            c["video_id"]: c.get("title") or "" for c in (db.execute(
+                "SELECT video_id, title FROM videos_content WHERE video_id = ANY(%s)",
+                (candidates,), fetch=True,
+            ) or [])
+        } if candidates else {}
+
+        videos = []
+        for r in safe:
+            vid = r["video_id"]
+            if vid not in titles:
+                continue  # training data, beyond the candidate window, or no content row
+            title = titles[vid]
+            yt_id = _youtube_id(vid)
+            if not yt_id or not title or _MOJIBAKE_TITLE.search(title) or _RECO_BLOCKED_TITLE.search(title):
+                continue
+            videos.append({
+                "id": f"yt_{yt_id}",
+                "video_id": yt_id,
+                "videoUrl": vid,
+                "title": title,
+                "thumbnail": f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg",
+                "prediction": "Safe",
+                "confidence": r["confidence"],
+                "classified_at": r["created_at"].isoformat() if r.get("created_at") else None,
+            })
+            if len(videos) >= limit:
+                break
+        return {"mode": mode, "count": len(videos), "videos": videos}
+    except Exception as e:
+        logger.error(f"Error building recommendations: {e}")
+        raise HTTPException(status_code=500, detail="Could not load recommendations")
+
+
 # ===== Video Search (proxied to Airflow) =====
 
 @router.post("/api/search-videos")
@@ -274,11 +425,27 @@ async def search_videos(request: SearchVideosRequest):
     Triggers Airflow DAG to perform the actual search.
     """
     # Trigger video search DAG (searches both YouTube and TikTok)
+    keyword = (request.keyword or "").strip()
+    if not keyword or len(keyword) > 120:
+        raise HTTPException(status_code=400, detail="keyword must be 1-120 characters")
+    if request.safe_search not in ("none", "moderate", "strict"):
+        raise HTTPException(status_code=400, detail="safe_search must be none, moderate or strict")
     conf = {
-        "keyword": request.keyword,
+        "keyword": keyword,
         "video_type": request.video_type,
-        "max_results": request.max_results
+        "max_results": max(1, min(int(request.max_results), 50)),
+        "safe_search": request.safe_search,
     }
+    if request.page_tokens is not None:
+        tokens = {}
+        for key in ("video", "short"):
+            value = request.page_tokens.get(key)
+            if value is not None and (not isinstance(value, str) or len(value) > 200):
+                raise HTTPException(status_code=400, detail="invalid page_tokens")
+            tokens[key] = value
+        if not any(tokens.values()):
+            raise HTTPException(status_code=400, detail="no more results for this search")
+        conf["page_tokens"] = tokens
     
     result = await trigger_airflow_dag("video_search", conf)
     
@@ -307,7 +474,15 @@ async def get_search_results(dag_run_id: str):
         # Query database for cached results (cross-container via PostgreSQL)
         results = queue.get_search_results(dag_run_id)
         if results is not None:
-            return {"status": "completed", "videos": results}
+            meta = queue.get_search_results(f"{dag_run_id}::meta") or {}
+            tokens = meta.get("next_page_tokens") if isinstance(meta, dict) else None
+            has_more = bool(tokens and any(tokens.values()))
+            return {
+                "status": "completed",
+                "videos": results,
+                "next_page_tokens": tokens if has_more else None,
+                "has_more": has_more,
+            }
         
         return {"status": "pending", "message": "Search still in progress"}
     except Exception as e:
@@ -321,6 +496,9 @@ class InferenceBatchRequest(BaseModel):
     """Request for batch inference on multiple videos."""
     videos: list  # List of video dicts from search results
     mode: str | None = None
+    # 'kid_web' when sent by the kid web (safe search on): logs the videos in kid_web_videos
+    origin: str | None = None
+    keyword: str | None = None
 
 
 @router.post("/api/inference/batch")
@@ -340,6 +518,8 @@ async def run_inference_batch(request: InferenceBatchRequest):
     try:
         videos = request.videos
         mode = normalize_inference_mode(request.mode)
+        if request.origin == "kid_web":
+            remember_kid_web_videos(videos, request.keyword)
         
         existing_predictions = []
         need_processing = []
@@ -409,6 +589,13 @@ async def run_inference_batch(request: InferenceBatchRequest):
         # Combine all videos that need processing (both new and preprocessed)
         all_queued_videos = need_processing + need_inference
         
+        # A retry starts fresh: forget download failures recorded by an earlier ingestion run.
+        for video in need_processing:
+            try:
+                db.clear_download_failure(video.get("videoUrl", ""), mode)
+            except Exception as e:
+                logger.warning(f"Could not clear download failure: {e}")
+
         # If there are videos that need processing, trigger ingestion DAG
         dag_run_id = None
         if need_processing:
@@ -643,7 +830,17 @@ async def get_inference_result(video_id: str, mode: Optional[str] = None):
                     response["message"] = job.get("error") or f"{mode} inference job: {job['status']}"
                 return response
             else:
-                # Video not in DB - likely still being ingested
+                # Video not in DB: either still being ingested, or the download failed.
+                job = db.get_inference_job(video_url_in_db or video_id_request, mode)
+                if job and job.get("status") == "error":
+                    return {
+                        "video_id": video_id_request,
+                        "status": "error",
+                        "mode": mode,
+                        "reason": "download_failed",
+                        "message": "Could not download this video from the source platform.",
+                        "detail": job.get("error"),
+                    }
                 return {
                     "video_id": video_id_request,
                     "status": "pending",

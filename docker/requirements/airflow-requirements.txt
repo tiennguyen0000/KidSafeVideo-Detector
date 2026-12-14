@@ -40,7 +40,12 @@ google-auth-oauthlib==1.2.0
 
 # YouTube video downloader. [default] adds yt-dlp-ejs (YouTube JS challenge solver scripts),
 # which works together with the Deno runtime installed in airflow.Dockerfile.
-yt-dlp[default]>=2025.11.12
+# YouTube changes its player regularly; older yt-dlp-ejs fails with
+# "a.addOnDisposeCallback is not a function" and every download errors out.
+# If downloads break again, upgrade both inside the container:
+#   docker compose exec airflow python -m pip install -U "yt-dlp[default]" yt-dlp-ejs
+yt-dlp[default]>=2026.12.12
+yt-dlp-ejs>=0.9.0
 google-auth-httplib2==0.2.0
 
 # HTTP client for API calls

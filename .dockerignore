@@ -18,6 +18,8 @@ env/
 ENV/
 frontend/node_modules/
 frontend/dist/
+web/node_modules/
+web/dist/
 
 # IDE
 .vscode/

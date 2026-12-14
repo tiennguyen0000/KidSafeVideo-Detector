@@ -26,6 +26,8 @@ class YouTubeDownloader:
         """
         self.output_dir = Path(output_dir) if output_dir else Path(tempfile.gettempdir()) / "yt_downloads"
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.last_error = None
+        self.failed = []
         
         # Download settings for efficiency
         self.format_options = {
@@ -136,6 +138,7 @@ class YouTubeDownloader:
                     logger.info(f"Skipping TikTok video download (video may still be accessible via thumbnail)")
                 else:
                     logger.error(f"Download error: {error_msg}")
+                self.last_error = error_msg
                 # Cleanup partial download
                 if output_path.exists():
                     try:
@@ -169,6 +172,7 @@ class YouTubeDownloader:
             List of successfully downloaded video dicts with 'local_path' added
         """
         downloaded = []
+        self.failed = []  # [{'video': dict, 'error': str}] for videos that could not be downloaded
         
         for i, video in enumerate(videos[:batch_size]):
             video_url = video.get('videoUrl')
@@ -178,6 +182,7 @@ class YouTubeDownloader:
             
             logger.info(f"[{i+1}/{min(len(videos), batch_size)}] Downloading: {video_url}")
             
+            self.last_error = None
             result = self.download_video(video_url)
             if result:
                 video_id, local_path = result
@@ -187,6 +192,7 @@ class YouTubeDownloader:
                 downloaded.append(video_copy)
             else:
                 logger.warning(f"Failed to download: {video_url}")
+                self.failed.append({'video': video, 'error': self.last_error or 'download failed'})
         
         logger.info(f"Downloaded {len(downloaded)}/{min(len(videos), batch_size)} videos")
         return downloaded
@@ -279,6 +285,10 @@ def download_and_ingest_videos(
     # Download videos
     downloaded_videos = downloader.download_batch(videos_to_download, batch_size)
     stats['downloaded'] = len(downloaded_videos)
+    # Per-video download failures (url + yt-dlp message), so callers can report them.
+    stats['download_failures'] = [
+        {'videoUrl': f['video'].get('videoUrl', ''), 'error': f['error']} for f in downloader.failed
+    ]
     
     # Ingest downloaded videos
     for video in downloaded_videos:

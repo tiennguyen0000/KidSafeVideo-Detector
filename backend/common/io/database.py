@@ -508,6 +508,14 @@ class DatabaseClient:
         ) or []
         return rows[0] if rows else None
 
+    def clear_download_failure(self, video_id: str, mode: str) -> None:
+        """Forget a recorded download failure (error job without sample) before retrying ingestion."""
+        self.execute(
+            "DELETE FROM inference_jobs WHERE video_id = %s AND mode = %s "
+            "AND status = 'error' AND sample_id IS NULL",
+            (video_id, mode),
+        )
+
     def get_recoverable_inference_jobs(self, mode: str, limit: int = 10) -> List[Dict]:
         """Return durable jobs that need processing after Kafka transport."""
         return self.execute(

@@ -29,6 +29,15 @@ def search_videos(**context):
     except (TypeError, ValueError):
         requested_results = 24
     target_total = max(1, requested_results)
+    safe_search = conf.get("safe_search", "none")
+    if safe_search not in ("none", "moderate", "strict"):
+        safe_search = "none"
+    # "Load more": {"video": <token>|None, "short": <token>|None} from the previous page.
+    # A type whose token is missing is exhausted and is not searched again.
+    page_tokens = conf.get("page_tokens")
+    is_continuation = isinstance(page_tokens, dict)
+    page_tokens = page_tokens if is_continuation else {}
+    next_page_tokens = {"video": None, "short": None}
     dag_run_id = context["dag_run"].run_id
     
     if not keyword:
@@ -47,26 +56,34 @@ def search_videos(**context):
 
     logger.info(
         f"Searching YouTube for: {keyword} (target_total={target_total}, "
-        f"regular_target={regular_target}, short_target={short_target})"
+        f"regular_target={regular_target}, short_target={short_target}, safe_search={safe_search})"
     )
     try:
         youtube = YouTubeService()
 
         # 1) Search regular videos
-        youtube_videos = youtube.search_videos(
-            keyword=keyword,
-            video_type="video",
-            max_results=regular_target
-        )
+        youtube_videos = []
+        if not is_continuation or page_tokens.get("video"):
+            youtube_videos = youtube.search_videos(
+                keyword=keyword,
+                video_type="video",
+                max_results=regular_target,
+                safe_search=safe_search,
+                page_token=page_tokens.get("video"),
+            )
+            next_page_tokens["video"] = youtube.last_next_page_token
 
         # 2) Search Shorts
         youtube_shorts = []
-        if short_target > 0:
+        if short_target > 0 and (not is_continuation or page_tokens.get("short")):
             youtube_shorts = youtube.search_videos(
                 keyword=keyword,
                 video_type="short",
-                max_results=short_target
+                max_results=short_target,
+                safe_search=safe_search,
+                page_token=page_tokens.get("short"),
             )
+            next_page_tokens["short"] = youtube.last_next_page_token
 
         # Add platform info + merge + dedup
         merged = {}
@@ -96,7 +113,9 @@ def search_videos(**context):
         all_videos = all_videos[:target_total]
         logger.info(f"Limited to {target_total} videos (randomly selected)")
     
-    # Cache results in database (cross-container via PostgreSQL)
+    # Cache results in database (cross-container via PostgreSQL).
+    # Page tokens go in a companion row so the videos row keeps its list format.
+    queue.cache_search_results(f"{dag_run_id}::meta", {"next_page_tokens": next_page_tokens})
     queue.cache_search_results(dag_run_id, all_videos)
     
     youtube_count = len([v for v in all_videos if v.get("source") == "youtube"])

@@ -2,7 +2,6 @@ export const MODEL_TYPE_LABELS = {
     fusion_gated: 'Gated Fusion',
     baseline_image_only: 'Image Only',
     baseline_text_only: 'Text Only',
-    baseline_average: 'Average Fusion',
 };
 
 export const ENCODER_MODE_LABELS = {

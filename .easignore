@@ -1,0 +1,21 @@
+# EAS runs from mobile/ inside this repository. Upload only the mobile app.
+/*
+!/mobile
+
+/mobile/node_modules/
+/mobile/.expo/
+/mobile/dist/
+/mobile/dist-*/
+/mobile/artifacts/
+/mobile/android/
+/mobile/ios/
+/mobile/.env*
+/mobile/credentials.json
+/mobile/**/*.jks
+/mobile/**/*.keystore
+/mobile/**/*.p12
+/mobile/**/*.pem
+/mobile/**/*.key
+/mobile/*.log
+/mobile/tests/
+/mobile/AGENTS.md

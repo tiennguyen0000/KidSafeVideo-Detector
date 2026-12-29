@@ -18,7 +18,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Form
 from pydantic import BaseModel
 
-from common.io import db, queue
+from common.io import config, db, queue
 from common.io.kafka_client import send_inference_task, send_training_task
 from common.modes import DEFAULT_MODE, VALID_MODES, normalize_mode
 from common.video_status import (
@@ -344,6 +344,7 @@ async def run_inference_batch(request: InferenceBatchRequest):
         existing_predictions = []
         need_processing = []
         need_inference = []  # Videos already preprocessed, just need inference
+        failed_videos = []
         should_trigger_inference = False
         
         for video in videos:
@@ -396,7 +397,11 @@ async def run_inference_batch(request: InferenceBatchRequest):
                             # the DB state into the inference-ready queue.
                             current_status = existing_video.get("status_preprocess")
                             sample_id = samples[0]["sample_id"]
-                            enqueue_inference_job(video_url, mode, sample_id, "api_batch")
+                            try:
+                                enqueue_inference_job(video_url, mode, sample_id, "api_batch")
+                            except HTTPException:
+                                failed_videos.append({"video_id": video_id_frontend, "status": "error", "message": "Không xếp được video vào hàng nhận diện. Hãy thử lại."})
+                                continue
                             should_trigger_inference = True
                             need_inference.append(video)
                         else:
@@ -406,12 +411,11 @@ async def run_inference_batch(request: InferenceBatchRequest):
                 # Video not in DB - need full processing
                 need_processing.append(video)
         
-        # Combine all videos that need processing (both new and preprocessed)
-        all_queued_videos = need_processing + need_inference
-        
         # If there are videos that need processing, trigger ingestion DAG
         dag_run_id = None
         if need_processing:
+            for video in need_processing:
+                db.upsert_inference_job(video['videoUrl'], mode, status='pending')
             conf = {
                 "videos": need_processing,
                 "mode": mode,
@@ -422,7 +426,11 @@ async def run_inference_batch(request: InferenceBatchRequest):
                 dag_run_id = result.get("response", {}).get("dag_run_id")
                 logger.info(f"Triggered ingestion for {len(need_processing)} videos: {dag_run_id}")
             else:
-                raise HTTPException(status_code=503, detail="Could not trigger ingestion DAG")
+                for video in need_processing:
+                    message = "Không khởi động được bước tải video. Hãy thử lại."
+                    db.upsert_inference_job(video['videoUrl'], mode, status='error', error=message)
+                    failed_videos.append({"video_id": video.get('id'), "status": "error", "message": message})
+                need_processing = []
         
         # If there are preprocessed videos needing inference, trigger inference DAG directly
         if need_inference and should_trigger_inference:
@@ -437,14 +445,20 @@ async def run_inference_batch(request: InferenceBatchRequest):
             if inference_result["status"] == "triggered":
                 logger.info(f"Triggered inference DAG for {len(need_inference)} preprocessed videos")
             else:
-                raise HTTPException(status_code=503, detail=f"Could not trigger {mode} inference DAG")
+                for video in need_inference:
+                    message = "Không khởi động được nhận diện video. Hãy thử lại."
+                    db.upsert_inference_job(video['videoUrl'], mode, status='error', error=message)
+                    failed_videos.append({"video_id": video.get('id'), "status": "error", "message": message})
+                need_inference = []
         
         # Combine all queued video IDs (both new and preprocessed) for frontend polling
+        all_queued_videos = need_processing + need_inference
         all_queued_ids = [v.get("id") for v in all_queued_videos]
         
         return {
             "status": "processing",
             "existing_predictions": existing_predictions,
+            "failed_videos": failed_videos,
             "queued_count": len(all_queued_videos),
             "queued_videos": all_queued_ids,
             "dag_run_id": dag_run_id,
@@ -601,7 +615,7 @@ async def get_inference_result(video_id: str, mode: Optional[str] = None):
                 video_url_in_db = video_id
         
         # Use the correct video_id from DB for prediction lookup
-        db_video_id = video_url_in_db if existing else video_id_request
+        db_video_id = video_url_in_db or video_id_request
 
         if existing and existing.get("label"):
             return {
@@ -638,16 +652,21 @@ async def get_inference_result(video_id: str, mode: Optional[str] = None):
                 )
                 job = db.get_inference_job(db_video_id, mode)
                 if job:
-                    response["status"] = job["status"]
+                    response["status"] = job["status"] if job["status"] != 'completed' else 'processing'
                     response["mode"] = mode
                     response["message"] = job.get("error") or f"{mode} inference job: {job['status']}"
+                response['stage'] = 'inference' if has_inference_sample else 'preprocessing'
                 return response
             else:
-                # Video not in DB - likely still being ingested
+                # Ingestion jobs exist before raw files/video rows. Surface a
+                # failed download immediately instead of polling forever.
+                job = db.get_inference_job(db_video_id, mode)
                 return {
                     "video_id": video_id_request,
-                    "status": "pending",
-                    "message": "Video not found in database. It may still be being ingested."
+                    "status": (job['status'] if job['status'] != 'completed' else 'processing') if job else 'pending',
+                    "mode": mode,
+                    "stage": "ingestion",
+                    "message": job.get('error') if job and job.get('error') else "Đang tải video để tiền xử lý.",
                 }
         
         # Return prediction with full details
@@ -780,11 +799,42 @@ async def trigger_training(
         )
 
     # Validate fusion_type
-    valid_fusion_types = ["gated", "image_only", "text_only", "average"]
+    valid_fusion_types = ["gated", "image_only", "text_only"]
     if fusion_type not in valid_fusion_types:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid fusion_type. Must be one of: {valid_fusion_types}",
+        )
+
+    # Ingestion only imports videos; training needs the samples produced by
+    # preprocessing. Reject premature requests before creating a Kafka job.
+    sample_rows = db.execute(
+        """
+        SELECT split, label, COUNT(*) AS count
+        FROM samples
+        WHERE split IN ('train', 'val')
+        GROUP BY split, label
+        """,
+        fetch=True,
+    ) or []
+    labels = config.labels['classes']
+    counts = {split: {label: 0 for label in labels} for split in ('train', 'val')}
+    for row in sample_rows:
+        if row['label'] in counts[row['split']]:
+            counts[row['split']][row['label']] = row['count']
+
+    insufficient_train = {label: count for label, count in counts['train'].items() if count < 5}
+    insufficient_val = {label: count for label, count in counts['val'].items() if count < 1}
+    if insufficient_train or insufficient_val:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Training data is not ready. Finish ingestion and preprocessing first. "
+                "Each class needs at least 5 train samples and 1 validation sample. "
+                f"Insufficient train counts: {insufficient_train}; "
+                f"insufficient validation counts: {insufficient_val}. "
+                "If auto-train is enabled, training starts after preprocessing finishes."
+            ),
         )
 
     skip_cached = parse_bool_form(skip_precompute_if_cached, default=False)
@@ -832,6 +882,7 @@ async def list_models():
                    is_active, metrics, created_at, training_config,
                    best_epoch, total_epochs, training_time_seconds
             FROM model_registry
+            WHERE model_type IN ('fusion_gated', 'baseline_image_only', 'baseline_text_only')
             ORDER BY created_at DESC
             LIMIT 50
         """
@@ -969,8 +1020,8 @@ async def get_confusion_matrix_samples(
         if not model:
             raise HTTPException(status_code=404, detail="Model not found")
 
-        # Query sample_predictions first. Joining directly with samples and
-        # videos triggers a non-colocated distributed join in Citus.
+        # Fetch predictions first, then enrich only the current page with video
+        # metadata to keep error-analysis responses bounded.
         predictions_query = """
             SELECT 
                 sp.sample_id,
@@ -1220,7 +1271,7 @@ async def get_error_analysis(model_id: int, split: str = "val"):
         
         mode = model[0]['mode']
         
-        # 1. Data quality statistics from the distributed video schema
+        # 1. Data quality statistics from PostgreSQL video metadata
         data_quality_query = """
             SELECT 
                 COUNT(*) as total_videos,

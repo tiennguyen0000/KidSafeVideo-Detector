@@ -1,4 +1,4 @@
-"""Apply the mode-aware Citus job metadata migration to an existing cluster."""
+"""Apply the mode-aware PostgreSQL job metadata migration to an existing cluster."""
 
 import os
 from pathlib import Path

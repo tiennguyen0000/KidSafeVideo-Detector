@@ -48,7 +48,6 @@ from common.models.advanced_fusion import (
 from common.models.baseline_fusion import (
     ImageOnlyClassifier,
     TextOnlyClassifier,
-    AverageFusionClassifier,
 )
 
 # ============================================================================
@@ -67,14 +66,12 @@ FUSION_TYPE_TO_MODEL_TYPE = {
     'gated': 'fusion_gated',
     'image_only': 'baseline_image_only',
     'text_only': 'baseline_text_only',
-    'average': 'baseline_average',
 }
 
 FUSION_TYPE_TO_VERSION_PREFIX = {
     'gated': 'gated',
     'image_only': 'image_only',
     'text_only': 'text_only',
-    'average': 'average',
 }
 
 SUPPORTED_FUSION_TYPES = set(FUSION_TYPE_TO_MODEL_TYPE)
@@ -89,8 +86,6 @@ def normalize_fusion_type(fusion_type: str) -> str:
         'text': 'text_only',
         'txt_only': 'text_only',
         'text-only': 'text_only',
-        'avg': 'average',
-        'mean': 'average',
     }
     normalized = aliases.get((fusion_type or 'gated').strip().lower(), (fusion_type or 'gated').strip().lower())
     if normalized not in SUPPORTED_FUSION_TYPES:
@@ -1089,7 +1084,7 @@ class VideoClassifierWithAttnPool(nn.Module):
     Architecture:
         Image: [16, d_img] → AttnPool → [d_img]
         Text:  [5, d_txt]  → AttnPool → [d_txt]
-        Head:  Gated/Attention/Average/ImageOnly/TextOnly → logits
+        Head:  Gated/ImageOnly/TextOnly → logits
         
     Note: Encoding is done BEFORE training (pre-computed embeddings).
     This model only handles pooling and classification heads (trainable parts).
@@ -1142,14 +1137,6 @@ class VideoClassifierWithAttnPool(nn.Module):
             )
         elif self.fusion_type == 'text_only':
             self.fusion = TextOnlyClassifier(
-                d_img=d_img,
-                d_txt=d_txt,
-                d_fused=d_fused,
-                num_classes=NUM_CLASSES,
-                dropout=dropout
-            )
-        elif self.fusion_type == 'average':
-            self.fusion = AverageFusionClassifier(
                 d_img=d_img,
                 d_txt=d_txt,
                 d_fused=d_fused,
@@ -1857,7 +1844,7 @@ if __name__ == '__main__':
         '--fusion-type',
         default='gated',
         choices=sorted(SUPPORTED_FUSION_TYPES),
-        help='Head to train: gated, image_only, text_only, or average',
+        help='Head to train: gated, image_only, or text_only',
     )
     p.add_argument(
         '--distributed-backend',

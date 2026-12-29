@@ -143,7 +143,7 @@ export async function triggerIngestion(autoTrain = true, csvPath = null, mode = 
  * Trigger model training
  * @param {string} mode - 'ultra_light' or 'balanced'
  * @param {number} epochs - Number of epochs
- * @param {string} fusionType - 'gated', 'image_only', 'text_only', or 'average'
+ * @param {string} fusionType - 'gated', 'image_only', or 'text_only'
  * @param {Object} options - Spark training options
  */
 export async function triggerTraining(

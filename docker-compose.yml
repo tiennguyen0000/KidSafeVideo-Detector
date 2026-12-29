@@ -1,26 +1,16 @@
 services:
-  # ========================================================================
-  # CITUS DISTRIBUTED DATABASE - 5 Node Cluster (1 Coordinator + 4 Workers)
-  # ========================================================================
-  # Source of truth: the application runs only on the distributed Citus schema.
-  
-  postgres_coordinator:
-    image: citusdata/citus:12.1
-    container_name: citus_coordinator
-    hostname: postgres_coordinator
+  # Application and Airflow metadata use one ordinary PostgreSQL instance.
+  postgres:
+    image: postgres:16-bookworm
+    container_name: video_classifier_postgres
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
-      PGDATA: /var/lib/postgresql/data
-      PGPASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - pgdata_coordinator:/var/lib/postgresql/data
-      - ./docker/init-db/00-citus-init.sql:/docker-entrypoint-initdb.d/00-citus-init.sql
-      - ./docker/init-db/01-init-distributed.sql:/docker-entrypoint-initdb.d/01-init-distributed.sql
-      - ./docker/init-db/02-horizontal-fragmentation.sql:/docker-entrypoint-initdb.d/02-horizontal-fragmentation.sql
-      - ./docker/init-db/07-add-mode-jobs.sql:/docker-entrypoint-initdb.d/07-add-mode-jobs.sql
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/init-db/01-init-postgres.sql:/docker-entrypoint-initdb.d/01-init-postgres.sql:ro
+      - ./docker/init-db/07-add-mode-jobs.sql:/docker-entrypoint-initdb.d/07-add-mode-jobs.sql:ro
     ports:
       - "5432:5432"
     healthcheck:
@@ -30,106 +20,11 @@ services:
       retries: 5
     networks:
       - video_classifier_network
-    depends_on:
-      - postgres_worker_1
-      - postgres_worker_2
-      - postgres_worker_3
-      - postgres_worker_4
-
-  postgres_worker_1:
-    image: citusdata/citus:12.1
-    container_name: citus_worker_1
-    hostname: postgres_worker_1
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
-      PGDATA: /var/lib/postgresql/data
-      CITUS_ROLE: worker
-    volumes:
-      - pgdata_worker_1:/var/lib/postgresql/data
-    ports:
-      - "5543:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - video_classifier_network
-
-  postgres_worker_2:
-    image: citusdata/citus:12.1
-    container_name: citus_worker_2
-    hostname: postgres_worker_2
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
-      PGDATA: /var/lib/postgresql/data
-      CITUS_ROLE: worker
-    volumes:
-      - pgdata_worker_2:/var/lib/postgresql/data
-    ports:
-      - "5544:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - video_classifier_network
-
-  postgres_worker_3:
-    image: citusdata/citus:12.1
-    container_name: citus_worker_3
-    hostname: postgres_worker_3
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
-      PGDATA: /var/lib/postgresql/data
-      CITUS_ROLE: worker
-    volumes:
-      - pgdata_worker_3:/var/lib/postgresql/data
-    ports:
-      - "5545:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - video_classifier_network
-
-  postgres_worker_4:
-    image: citusdata/citus:12.1
-    container_name: citus_worker_4
-    hostname: postgres_worker_4
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_INITDB_ARGS: "-c shared_preload_libraries=citus"
-      PGDATA: /var/lib/postgresql/data
-      CITUS_ROLE: worker
-    volumes:
-      - pgdata_worker_4:/var/lib/postgresql/data
-    ports:
-      - "5546:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - video_classifier_network
 
   minio:
-    image: minio/minio:latest
+    # MinIO's former Docker Hub and Quay images are no longer publicly pullable.
+    # This pinned source rebuild includes both the MinIO server and mc client.
+    image: ghcr.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z
     container_name: video_classifier_minio
     command: server /data --console-address ":9001"
     environment:
@@ -141,7 +36,7 @@ services:
       - "9000:9000"
       - "9001:9001"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "/usr/bin/mc", "ready", "local"]
       interval: 30s
       timeout: 20s
       retries: 3
@@ -149,7 +44,7 @@ services:
       - video_classifier_network
 
   minio-init:
-    image: minio/mc:latest
+    image: ghcr.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z
     container_name: video_classifier_minio_init
     depends_on:
       - minio
@@ -253,8 +148,8 @@ services:
       - API_HOST=0.0.0.0
       - API_PORT=8000
       - MODEL_MODE=${MODEL_MODE}
-      - POSTGRES_HOST=${POSTGRES_HOST}
-      - POSTGRES_PORT=${POSTGRES_PORT}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_DB=${POSTGRES_DB}
@@ -285,7 +180,7 @@ services:
       retries: 3
       start_period: 10s
     depends_on:
-      postgres_coordinator:
+      postgres:
         condition: service_healthy
       minio:
         condition: service_healthy
@@ -340,8 +235,8 @@ services:
       # App environment
       - APP_BASE_DIR=/opt/airflow
       - MODEL_MODE=${MODEL_MODE}
-      - POSTGRES_HOST=${POSTGRES_HOST}
-      - POSTGRES_PORT=${POSTGRES_PORT}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
       - POSTGRES_USER=${POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
       - POSTGRES_DB=${POSTGRES_DB}
@@ -379,7 +274,7 @@ services:
       retries: 5
       start_period: 90s
     depends_on:
-      postgres_coordinator:
+      postgres:
         condition: service_healthy
       minio:
         condition: service_healthy
@@ -402,11 +297,7 @@ services:
       - video_classifier_network
 
 volumes:
-  pgdata_coordinator:
-  pgdata_worker_1:
-  pgdata_worker_2:
-  pgdata_worker_3:
-  pgdata_worker_4:
+  pgdata:
   minio-data:
   airflow-cache:
   airflow-logs:

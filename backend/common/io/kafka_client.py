@@ -336,7 +336,7 @@ class KafkaConsumer:
             if len(values) >= max_messages:
                 break
         if values:
-            # Citus job rows are the durable source of truth after transport.
+            # PostgreSQL job rows are the durable source of truth after transport.
             consumer.commit()
         yield from values
     

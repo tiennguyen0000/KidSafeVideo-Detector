@@ -157,6 +157,10 @@ export function useInference() {
           });
         }
 
+        for (const failed of response.failed_videos || []) {
+          setVideoInferenceState(failed.video_id, "error", null, failed.message || "Không xử lý được video");
+        }
+
         if (response.queued_videos && response.queued_videos.length > 0) {
           pollQueuedVideos(response.queued_videos, mode);
         }

@@ -81,7 +81,7 @@ class DatabaseClient:
     def upsert_video(self, video_id: str, filename: str, label: str, 
                      transcript: Optional[str] = None, storage_path: Optional[str] = None,
                      title: Optional[str] = None) -> None:
-        """Insert or update a training video in the Citus schema."""
+        """Insert or update a training video in the PostgreSQL schema."""
         with self.cursor() as cur:
             cur.execute(
                 """
@@ -514,6 +514,7 @@ class DatabaseClient:
             """
             SELECT * FROM inference_jobs
             WHERE mode = %s AND status IN ('pending', 'processing')
+              AND sample_id IS NOT NULL
             ORDER BY requested_at ASC
             LIMIT %s
             """,

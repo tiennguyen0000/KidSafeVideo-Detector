@@ -26,6 +26,7 @@ class YouTubeDownloader:
         """
         self.output_dir = Path(output_dir) if output_dir else Path(tempfile.gettempdir()) / "yt_downloads"
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.last_error = None
         
         # Download settings for efficiency
         self.format_options = {
@@ -50,9 +51,11 @@ class YouTubeDownloader:
         Returns:
             Tuple of (video_id, local_path) or None if failed
         """
+        self.last_error = None
         try:
             import yt_dlp
         except ImportError:
+            self.last_error = 'Máy chủ chưa cài công cụ tải video.'
             logger.error("yt-dlp not installed. Run: pip install yt-dlp")
             return None
         
@@ -60,6 +63,7 @@ class YouTubeDownloader:
             # Extract video ID from URL
             video_id = self._extract_video_id(video_url)
             if not video_id:
+                self.last_error = 'Không đọc được mã video từ đường dẫn.'
                 logger.error(f"Could not extract video ID from: {video_url}")
                 return None
             
@@ -75,8 +79,8 @@ class YouTubeDownloader:
             
             # Download options - 240p resolution, 5-6 fps
             ydl_opts = {
-                'format': '(bestvideo[height<=240]+bestaudio/best[height<=240]/best[height<=240])[ext=mp4]/best' if not is_tiktok else 'best[ext=mp4]/best',
-                'outtmpl': str(output_path),
+                'format': 'bv*[height<=360][ext=mp4]+ba[ext=m4a]/b[height<=360][ext=mp4]/bv*[height<=360]+ba/b[height<=360]/b' if not is_tiktok else 'best[ext=mp4]/best',
+                'outtmpl': str(self.output_dir / f'{video_id}.%(ext)s'),
                 'quiet': False,
                 'no_warnings': False,
                 'socket_timeout': 60 if is_tiktok else 30,  # Longer timeout for TikTok
@@ -85,9 +89,6 @@ class YouTubeDownloader:
                 'skip_unavailable_fragments': True,
                 'ignoreerrors': False,
                 'merge_output_format': 'mp4',
-                'nocheckcertificate': True,
-                'prefer_insecure': True,
-                'geo_bypass': True,
                 'extractor_retries': 1 if is_tiktok else 3,  # Minimal retries for TikTok
                 # Add user-agent to avoid bot detection
                 'http_headers': {
@@ -130,6 +131,9 @@ class YouTubeDownloader:
             except Exception as download_error:
                 # Log specific error for TikTok
                 error_msg = str(download_error)
+                self.last_error = ('Video không khả dụng hoặc bị giới hạn quyền truy cập.'
+                                   if any(text in error_msg.lower() for text in ['not available', 'private video', 'removed', 'unavailable'])
+                                   else 'Không tải được video từ nền tảng. Hãy thử lại hoặc chọn video khác.')
                 if is_tiktok:
                     # TikTok often fails due to anti-bot measures - log as warning and continue
                     logger.warning(f"TikTok download failed (TikTok anti-bot protection): {error_msg[:200]}")
@@ -150,10 +154,12 @@ class YouTubeDownloader:
                 logger.info(f"Downloaded successfully: {video_id} ({file_size_mb:.2f} MB)")
                 return (video_id, str(output_path))
             else:
+                self.last_error = 'Không tìm thấy file video sau khi tải.'
                 logger.error(f"Download completed but file not found: {output_path}")
                 return None
                 
         except Exception as e:
+            self.last_error = 'Có lỗi khi tải video. Hãy thử lại hoặc chọn video khác.'
             logger.error(f"Error downloading video {video_url}: {e}")
             return None
     
@@ -236,105 +242,59 @@ class YouTubeDownloader:
 
 
 def download_and_ingest_videos(
-    videos: List[Dict],
-    db_client,
-    storage_client,
-    batch_size: int = 24
+    videos: List[Dict], db_client, storage_client, batch_size: int = 24,
+    mode: str = 'ultra_light',
 ) -> Dict:
-    """
-    Download videos from YouTube and ingest them into the system.
-    
-    This is the main function called by the DAG.
-    
-    Args:
-        videos: List of video dicts from YouTube search
-        db_client: Database client instance
-        storage_client: MinIO storage client instance
-        batch_size: Max videos to process
-        
-    Returns:
-        Dict with stats: {downloaded, ingested, skipped, failed}
-    """
-    stats = {
-        'total': len(videos),
-        'downloaded': 0,
-        'ingested': 0,
-        'skipped': 0,
-        'failed': 0,
-        'existing': 0,
-    }
-    
-    downloader = YouTubeDownloader()
-    
-    videos_to_download = []
-    
-    for video in videos[:batch_size]:
-        video_url = video.get('videoUrl', '')
-        videos_to_download.append(video)
-    
-    
-    if not videos_to_download:
-        return stats
-    
-    # Download videos
-    downloaded_videos = downloader.download_batch(videos_to_download, batch_size)
-    stats['downloaded'] = len(downloaded_videos)
-    
-    # Ingest downloaded videos
-    for video in downloaded_videos:
-        try:
+    """Ingest independently and publish a durable error for each failed video."""
+    from common.modes import normalize_mode
+    mode = normalize_mode(mode)
+    stats = dict(total=len(videos), downloaded=0, ingested=0, skipped=max(0, len(videos) - batch_size), failed=0, existing=0,
+                 ingested_video_urls=[], failed_video_urls=[])
+    # Concurrent Airflow runs must not remove each other's temporary downloads.
+    downloader = YouTubeDownloader(output_dir=tempfile.mkdtemp(prefix='vguard-youtube-'))
+
+    def fail(url, message):
+        stats['failed'] += 1
+        stats['failed_video_urls'].append(url)
+        if url:
+            db_client.upsert_inference_job(url, mode, status='error', error=message)
+        logger.warning("Video ingestion failed: %s: %s", url, message)
+
+    try:
+        for video in videos[:batch_size]:
             video_url = video.get('videoUrl', '')
-            video_id = video.get('youtube_id', '')
-            local_path = video.get('local_path', '')
-            
-            if not local_path or not os.path.exists(local_path):
-                logger.warning(f"Local file not found for {video_url}")
-                stats['failed'] += 1
+            if not video_url:
+                fail('', 'Video thiếu đường dẫn để xử lý.')
                 continue
-            
-            # Generate safe storage key using MD5 hash
-            safe_video_id = hashlib.md5(video_url.encode()).hexdigest()
-            storage_path = f"raw/{safe_video_id}.mp4"
-            
-            # Upload to MinIO
-            if not storage_client.object_exists(storage_path):
-                success = storage_client.upload_file(storage_path, local_path, 'video/mp4')
-                if not success:
-                    logger.error(f"Failed to upload {video_url} to MinIO")
-                    stats['failed'] += 1
-                    continue
-                logger.info(f"Uploaded to MinIO: {storage_path}")
-            else:
-                logger.info(f"Already in MinIO: {storage_path}")
-            
-            # Upsert to database (WITHOUT label for inference-only videos)
-            # Use videoUrl as video_id for consistency with existing system
-            db_client.upsert_video_for_inference(
-                video_id=video_url,  # Use URL as ID for consistency
-                filename=f"{video_id}.mp4",
-                storage_path=storage_path,
-                title=video.get('title', ''),
-            )
-            
-            logger.info(f"Ingested video: {video_url}")
-            stats['ingested'] += 1
-            
-            # Video status is already set to 'pending' by upsert_video_for_inference
-            # Preprocessing DAG will scan PostgreSQL for videos with this status
-            logger.info(f"Video marked as pending: {video_url[:50]}...")
-            
-            # Cleanup local file
+            db_client.upsert_inference_job(video_url, mode, status='pending')
+            result = downloader.download_video(video_url)
+            if not result:
+                fail(video_url, downloader.last_error or 'Không tải được video từ nền tảng.')
+                continue
+            video_id, local_path = result
+            stats['downloaded'] += 1
             try:
-                os.unlink(local_path)
-            except:
-                pass
-                
-        except Exception as e:
-            logger.error(f"Error ingesting {video.get('videoUrl')}: {e}")
-            stats['failed'] += 1
-    
-    # Cleanup
-    downloader.cleanup()
-    
-    logger.info(f"Ingestion stats: {stats}")
+                if not os.path.isfile(local_path):
+                    raise RuntimeError('Không tìm thấy file video sau khi tải.')
+                storage_path = f"raw/{hashlib.md5(video_url.encode()).hexdigest()}.mp4"
+                if not storage_client.object_exists(storage_path):
+                    if not storage_client.upload_file(storage_path, local_path, 'video/mp4'):
+                        raise RuntimeError('Không lưu được video vào kho dữ liệu.')
+                db_client.upsert_video_for_inference(video_id=video_url, filename=f'{video_id}.mp4',
+                                                     storage_path=storage_path, title=video.get('title', ''))
+                stats['ingested'] += 1
+                stats['ingested_video_urls'].append(video_url)
+                logger.info("Ingested video: %s", video_url)
+            except Exception:
+                logger.exception("Could not ingest %s", video_url)
+                fail(video_url, 'Không lưu được video để tiền xử lý. Hãy thử lại.')
+            finally:
+                Path(local_path).unlink(missing_ok=True)
+    finally:
+        downloader.cleanup()
+        try:
+            downloader.output_dir.rmdir()
+        except OSError:
+            pass
+    logger.info('Ingestion stats: %s', stats)
     return stats

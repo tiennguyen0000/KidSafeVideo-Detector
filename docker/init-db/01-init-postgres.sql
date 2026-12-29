@@ -1,23 +1,10 @@
--- ============================================================================
--- DISTRIBUTED SCHEMA - PHASE 1: CORE TABLES (Citus Distribution)
--- ============================================================================
--- Run on COORDINATOR node only. Citus automatically replicates schema to workers.
--- 
--- Distribution Strategy:
--- - video-centric tables: DISTRIBUTED by video_id hash
--- - fusion_config, model_registry: REFERENCE (100% replicated on all workers)
--- - model-centric analytics tables: DISTRIBUTED by model_id hash
--- ============================================================================
+-- PostgreSQL application metadata schema.
 
--- ============================================================================
--- VERTICAL FRAGMENTATION: Split videos table
--- ============================================================================
 
--- Create lightweight videos_meta table (frequently accessed metadata)
 CREATE TABLE IF NOT EXISTS videos_meta (
     video_id TEXT PRIMARY KEY,
     filename TEXT NOT NULL,
-    label TEXT,  -- NULL for inference-only videos
+    label TEXT,
     status_preprocess TEXT DEFAULT 'pending',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -27,11 +14,10 @@ CREATE INDEX idx_videos_meta_status ON videos_meta(status_preprocess);
 CREATE INDEX idx_videos_meta_label ON videos_meta(label);
 CREATE INDEX idx_videos_meta_created_at ON videos_meta(created_at);
 
--- Create videos_content table (heavy content, lazy-loaded)
 CREATE TABLE IF NOT EXISTS videos_content (
     video_id TEXT PRIMARY KEY,
     title TEXT,
-    transcript TEXT,  -- Large text/JSONB, only load when needed
+    transcript TEXT,
     storage_path TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -39,13 +25,9 @@ CREATE TABLE IF NOT EXISTS videos_content (
 
 CREATE INDEX idx_videos_content_storage ON videos_content(storage_path);
 
--- ============================================================================
--- PHASE 1: HORIZONTAL FRAGMENTATION - DISTRIBUTED TABLES
--- ============================================================================
 
--- Create video_preprocess table (distributed, co-located with videos_meta)
 CREATE TABLE IF NOT EXISTS video_preprocess (
-    id SERIAL,  -- Local serial, not globally unique (acceptable for Citus)
+    id SERIAL,
     video_id TEXT NOT NULL,
     frames_extracted BOOLEAN DEFAULT FALSE,
     audio_extracted BOOLEAN DEFAULT FALSE,
@@ -59,18 +41,17 @@ CREATE TABLE IF NOT EXISTS video_preprocess (
 
 CREATE INDEX idx_video_preprocess_video_id ON video_preprocess(video_id);
 
--- Create samples table (PRIMARY sample-level dataset used by DAGs)
 CREATE TABLE IF NOT EXISTS samples (
     sample_id TEXT NOT NULL,
     video_id TEXT NOT NULL,
-    label TEXT,  -- NULL for inference samples
+    label TEXT,
     augment_idx INTEGER DEFAULT 0,
-    selected_frames TEXT,  -- JSON array of frame indices
-    selected_chunks TEXT,  -- JSON array of chunk indices
-    split TEXT DEFAULT 'train',  -- 'train', 'val', 'test', 'inference'
+    selected_frames TEXT,
+    selected_chunks TEXT,
+    split TEXT DEFAULT 'train',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (sample_id, video_id)  -- Composite key includes partition column
+    PRIMARY KEY (sample_id, video_id)
 );
 
 CREATE INDEX idx_samples_video ON samples(video_id);
@@ -79,14 +60,10 @@ CREATE INDEX idx_samples_label ON samples(label);
 CREATE INDEX idx_samples_split ON samples(split);
 CREATE INDEX idx_samples_sample_split ON samples(sample_id, split);
 
--- ============================================================================
--- PHASE 2: REFERENCE TABLES (100% Replicated on All Workers)
--- ============================================================================
 
--- Create fusion_config table (reference - replicated on all workers)
 CREATE TABLE IF NOT EXISTS fusion_config (
     id SERIAL PRIMARY KEY,
-    mode TEXT NOT NULL,  -- 'balanced' or 'ultra_light'
+    mode TEXT NOT NULL,
     class_name TEXT NOT NULL,
     w_text FLOAT NOT NULL,
     w_img FLOAT NOT NULL,
@@ -98,11 +75,10 @@ CREATE TABLE IF NOT EXISTS fusion_config (
 CREATE INDEX idx_fusion_config_mode ON fusion_config(mode);
 CREATE INDEX idx_fusion_config_active ON fusion_config(is_active);
 
--- Create model_registry table (reference - replicated on all workers)
 CREATE TABLE IF NOT EXISTS model_registry (
     id SERIAL PRIMARY KEY,
-    mode TEXT NOT NULL,  -- 'balanced' or 'ultra_light'
-    model_type TEXT NOT NULL,  -- 'text', 'image', 'fusion', 'fusion_gated', etc.
+    mode TEXT NOT NULL,
+    model_type TEXT NOT NULL,
     version TEXT NOT NULL,
     artifact_path TEXT NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -118,7 +94,6 @@ CREATE INDEX idx_model_registry_mode ON model_registry(mode);
 CREATE INDEX idx_model_registry_type ON model_registry(model_type);
 CREATE INDEX idx_model_registry_active ON model_registry(is_active);
 
--- Create search_results table (reference - optional, for cache locality)
 CREATE TABLE IF NOT EXISTS search_results (
     dag_run_id TEXT PRIMARY KEY,
     videos JSONB NOT NULL,
@@ -128,11 +103,7 @@ CREATE TABLE IF NOT EXISTS search_results (
 
 CREATE INDEX idx_search_results_expires ON search_results(expires_at);
 
--- ============================================================================
--- PHASE 3: DISTRIBUTED RESULT TABLES (sample/model analytics)
--- ============================================================================
 
--- Create predictions table (distributed by created_at for range partitioning)
 CREATE TABLE IF NOT EXISTS predictions (
     id SERIAL,
     video_id TEXT NOT NULL,
@@ -149,30 +120,25 @@ CREATE INDEX idx_predictions_video_id ON predictions(video_id);
 CREATE INDEX idx_predictions_mode ON predictions(mode);
 CREATE INDEX idx_predictions_created_at ON predictions(created_at);
 
--- Create training_metrics table (distributed by model_id)
 CREATE TABLE IF NOT EXISTS training_metrics (
     id SERIAL,
     model_id INTEGER NOT NULL,
     epoch INTEGER NOT NULL,
-    split TEXT NOT NULL,  -- 'train', 'val', 'test'
-    
-    -- Overall metrics
+    split TEXT NOT NULL,
+
     loss FLOAT NOT NULL,
     accuracy FLOAT NOT NULL,
     precision FLOAT NOT NULL,
     recall FLOAT NOT NULL,
     f1 FLOAT NOT NULL,
-    
-    -- Per-class metrics (JSONB)
+
     per_class_metrics JSONB,
-    
-    -- Confusion matrix
+
     confusion_matrix JSONB,
-    
-    -- Training info
+
     learning_rate FLOAT,
     batch_size INTEGER,
-    
+
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 
     UNIQUE(model_id, epoch, split)
@@ -182,18 +148,17 @@ CREATE INDEX idx_training_metrics_model_id ON training_metrics(model_id);
 CREATE INDEX idx_training_metrics_split ON training_metrics(split);
 CREATE INDEX idx_training_metrics_epoch ON training_metrics(epoch);
 
--- Create sample_predictions table for per-sample error analysis
 CREATE TABLE IF NOT EXISTS sample_predictions (
     id SERIAL,
     model_id INTEGER NOT NULL,
-    sample_id TEXT NOT NULL,  -- References samples.sample_id
+    sample_id TEXT NOT NULL,
     true_label TEXT NOT NULL,
     predicted_label TEXT NOT NULL,
     confidence FLOAT,
-    p_text JSONB,      -- Text model probabilities
-    p_img JSONB,       -- Image model probabilities
-    p_final JSONB,     -- Final fused probabilities
-    split TEXT DEFAULT 'val',  -- 'train', 'val', 'test'
+    p_text JSONB,
+    p_img JSONB,
+    p_final JSONB,
+    split TEXT DEFAULT 'val',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(model_id, sample_id)
 );
@@ -203,11 +168,10 @@ CREATE INDEX idx_sample_predictions_sample ON sample_predictions(sample_id);
 CREATE INDEX idx_sample_predictions_labels ON sample_predictions(true_label, predicted_label);
 CREATE INDEX idx_sample_predictions_split ON sample_predictions(split);
 
--- Create gate_weights table (distributed by model_id)
 CREATE TABLE IF NOT EXISTS gate_weights (
     id SERIAL,
     model_id INTEGER NOT NULL,
-    split TEXT DEFAULT 'val',  -- 'train', 'val'
+    split TEXT DEFAULT 'val',
     gate_weights_data JSONB NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(model_id, split)
@@ -216,11 +180,7 @@ CREATE TABLE IF NOT EXISTS gate_weights (
 CREATE INDEX idx_gate_weights_model ON gate_weights(model_id);
 CREATE INDEX idx_gate_weights_split ON gate_weights(split);
 
--- ============================================================================
--- PHASE 4: FUNCTIONS & TRIGGERS (replicated to workers automatically)
--- ============================================================================
 
--- Create function to update updated_at timestamp
 CREATE OR REPLACE FUNCTION update_updated_at_column()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -229,12 +189,7 @@ BEGIN
 END;
 $$ language 'plpgsql';
 
--- NOTE: Triggers on distributed tables are created AFTER distribution.
--- The runtime schema uses videos_meta + videos_content directly; there is no
--- legacy compatibility layer for a monolithic videos table.
 
--- Create function to auto-cleanup expired search results
--- (search_results will be a reference table, so trigger can be created now)
 CREATE OR REPLACE FUNCTION cleanup_expired_search_results()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -243,14 +198,8 @@ BEGIN
 END;
 $$ language 'plpgsql';
 
--- Trigger to cleanup on insert (lazy cleanup)
--- NOTE: Creating after search_results becomes a reference table
 
--- ============================================================================
--- PHASE 5: DEFAULT DATA
--- ============================================================================
 
--- Insert default fusion weights
 INSERT INTO fusion_config (mode, class_name, w_text, w_img, is_active)
 VALUES
     ('ultra_light', 'Aggressive', 0.5, 0.5, TRUE),
@@ -263,6 +212,14 @@ VALUES
     ('balanced', 'Sexual', 0.2, 0.8, TRUE)
 ON CONFLICT (mode, class_name, is_active) DO NOTHING;
 
--- ============================================================================
--- NEXT: Run 02-horizontal-fragmentation.sql to configure Citus distribution
--- ============================================================================
+
+CREATE TRIGGER update_videos_meta_timestamp BEFORE UPDATE ON videos_meta
+FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_videos_content_timestamp BEFORE UPDATE ON videos_content
+FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_video_preprocess_timestamp BEFORE UPDATE ON video_preprocess
+FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER update_samples_timestamp BEFORE UPDATE ON samples
+FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+CREATE TRIGGER cleanup_search_results_on_insert AFTER INSERT ON search_results
+FOR EACH STATEMENT EXECUTE FUNCTION cleanup_expired_search_results();

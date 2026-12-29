@@ -38,17 +38,6 @@ export const PIPELINES = {
         description: 'Baseline chỉ dùng transcript để đo đóng góp của nhánh văn bản',
         tone: 'baseline',
     },
-    averageFusion: {
-        id: 'averageFusion',
-        name: 'Baseline: Average Fusion',
-        mode: 'ultra_light',
-        fusionType: 'average',
-        modelType: 'baseline_average',
-        models: ['EfficientNet-B0', 'SentenceBERT Tiny'],
-        fusion: 'Fixed 50/50 Average Fusion',
-        description: 'Baseline fusion cố định để so sánh với gated fusion học được trọng số',
-        tone: 'baseline',
-    },
 };
 
 /**

@@ -20,7 +20,10 @@ io_stub.config = types.SimpleNamespace(models={})
 sys.modules["common.io"] = io_stub
 
 from common.models.advanced_fusion import NUM_CLASSES  # noqa: E402
-from common.pipelines.train_with_advanced_fusion import VideoClassifierWithAttnPool  # noqa: E402
+from common.pipelines.train_with_advanced_fusion import (  # noqa: E402
+    VideoClassifierWithAttnPool,
+    normalize_fusion_type,
+)
 
 
 def run_balanced_head_smoke(rows: int = 52) -> None:
@@ -62,6 +65,23 @@ def run_balanced_head_smoke(rows: int = 52) -> None:
 
 
 def run_contract_smoke() -> None:
+    for removed_type in ('average', 'avg', 'mean', 'temporal_gated'):
+        try:
+            normalize_fusion_type(removed_type)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f'Removed head {removed_type} must be rejected')
+
+    for fusion_type in ('gated', 'image_only', 'text_only'):
+        assert normalize_fusion_type(fusion_type) == fusion_type
+        model = VideoClassifierWithAttnPool(32, 16, d_fused=16, fusion_type=fusion_type)
+        logits = model(torch.randn(2, 16, 32), torch.randn(2, 5, 16))
+        assert logits.shape == (2, NUM_CLASSES)
+        loss = torch.nn.functional.cross_entropy(logits, torch.tensor([0, 1]))
+        loss.backward()
+        assert any(parameter.grad is not None for parameter in model.fusion.parameters())
+
     assert normalize_mode("balanced") == "balanced"
     assert mode_topic("video-inference", "balanced") == "video-inference-balanced"
     assert mode_topic("video-inference", "ultra_light") == "video-inference-ultra-light"

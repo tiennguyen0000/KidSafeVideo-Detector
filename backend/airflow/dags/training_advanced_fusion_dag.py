@@ -1,8 +1,8 @@
 """
-Training DAG for the four report-aligned classifier heads.
+Training DAG for the three classifier heads.
 
-This pipeline trains the multimodal gated model and three baselines:
-image_only, text_only, and average fusion.
+This pipeline trains the gated model and two baselines:
+image_only and text_only.
 """
 
 import os
@@ -25,7 +25,6 @@ FUSION_TYPE_TO_TASK_ID = {
     'gated': 'train_gated_fusion',
     'image_only': 'train_image_only_baseline',
     'text_only': 'train_text_only_baseline',
-    'average': 'train_average_baseline',
 }
 
 FUSION_TYPE_ALIASES = {
@@ -35,15 +34,12 @@ FUSION_TYPE_ALIASES = {
     'text': 'text_only',
     'txt_only': 'text_only',
     'text-only': 'text_only',
-    'avg': 'average',
-    'mean': 'average',
 }
 
 FUSION_TYPE_TO_MODEL_TYPE = {
     'gated': 'fusion_gated',
     'image_only': 'baseline_image_only',
     'text_only': 'baseline_text_only',
-    'average': 'baseline_average',
 }
 
 
@@ -166,6 +162,14 @@ def check_training_requirements(**context):
     for label, count in val_labels.items():
         logger.info(f"  {label:15s}: {count:4d} samples")
     logger.info("=" * 60)
+
+    if train_count == 0 or val_count == 0:
+        raise ValueError(
+            f"Training samples are not ready: train={train_count}, val={val_count}. "
+            "Ingested videos are not training samples. Wait for "
+            "video_preprocessing_pipeline.create_training_samples to finish. "
+            "If auto-train is enabled, training starts after preprocessing completes."
+        )
     
     # Check minimum samples per class
     min_train_per_class = min(train_labels.values()) if train_labels else 0
@@ -226,7 +230,6 @@ def _train_with_head(**context):
         'train_gated_fusion': 'gated',
         'train_image_only_baseline': 'image_only',
         'train_text_only_baseline': 'text_only',
-        'train_average_baseline': 'average',
     }[task_id]
     fusion_type = normalize_fusion_type(requested_fusion_type or default_fusion_type)
 
@@ -394,7 +397,7 @@ def log_training_summary(**context):
 with DAG(
     'training_advanced_fusion',
     default_args=default_args,
-    description='Training pipeline for gated fusion and three lightweight baselines',
+    description='Training pipeline for gated fusion and two baselines',
     schedule_interval=None,  # Manual trigger or triggered by preprocessing
     catchup=False,
     max_active_runs=1,
@@ -436,12 +439,6 @@ with DAG(
         python_callable=_train_with_head,
     )
 
-    # Step 3d: Train fixed average-fusion baseline
-    task_train_average = PythonOperator(
-        task_id='train_average_baseline',
-        python_callable=_train_with_head,
-    )
-    
     # Step 4: Join (empty operator)
     task_join = EmptyOperator(
         task_id='join_training',
@@ -472,7 +469,6 @@ with DAG(
         task_train_gated,
         task_train_image_only,
         task_train_text_only,
-        task_train_average,
     ]
 
     task_decide >> train_tasks

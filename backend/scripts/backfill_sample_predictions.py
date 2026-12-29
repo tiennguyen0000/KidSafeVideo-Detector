@@ -23,7 +23,7 @@ sys.path.insert(0, '/app')
 
 from common.io.database import db
 from common.io.storage import storage
-from common.io.config import cfg
+from common.io.config import config
 from common.models.image_encoder import get_image_encoder
 from common.models.text_encoder import get_text_encoder
 from common.pipelines.train_with_advanced_fusion import (
@@ -60,6 +60,7 @@ def backfill_model_predictions(model_id: int, batch_size: int = 32):
     
     model_info = model_info[0]
     mode = model_info['mode']
+    cfg = config.models[mode]
     artifact_path = model_info['artifact_path']
     
     print(f"  Mode: {mode}")
@@ -67,17 +68,21 @@ def backfill_model_predictions(model_id: int, batch_size: int = 32):
     
     # Determine dimensions based on mode
     if mode == 'balanced':
-        d_img = cfg.get('balanced_img_dim', 2048)
-        d_txt = cfg.get('balanced_txt_dim', 768)
+        d_img = cfg.get('image_embedding_dim', 2048)
+        d_txt = cfg.get('text_embedding_dim', 768)
         d_fused = 512
     else:  # ultra_light
-        d_img = cfg.get('ultra_light_img_dim', 512)
-        d_txt = cfg.get('ultra_light_txt_dim', 384)
+        d_img = cfg.get('image_embedding_dim', 1280)
+        d_txt = cfg.get('text_embedding_dim', 384)
         d_fused = 256
     
-    num_heads = 4
-    num_layers = 1
-    dropout = 0.3
+    saved_config = model_info.get('training_config') or {}
+    d_img = saved_config.get('d_img', d_img)
+    d_txt = saved_config.get('d_txt', d_txt)
+    d_fused = saved_config.get('d_fused', d_fused)
+    num_heads = saved_config.get('num_heads', 4)
+    num_layers = saved_config.get('num_layers', 1)
+    dropout = 0.0
     
     print(f"  Dimensions: d_img={d_img}, d_txt={d_txt}, d_fused={d_fused}")
     
@@ -103,7 +108,8 @@ def backfill_model_predictions(model_id: int, batch_size: int = 32):
         dropout=dropout,
         num_heads=num_heads,
         num_layers=num_layers,
-        use_multihead_pool=use_multihead_pool
+        use_multihead_pool=use_multihead_pool,
+        fusion_type=state_dict.get('fusion_type', 'gated'),
     )
     
     # Load weights

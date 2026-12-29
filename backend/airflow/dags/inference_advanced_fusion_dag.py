@@ -20,7 +20,7 @@ Spark Integration:
 
 Distributed coordination:
     - Kafka transports mode-isolated work
-    - Citus inference_jobs stores durable status and retry metadata
+    - PostgreSQL inference_jobs stores durable status and retry metadata
 """
 
 import os
@@ -141,7 +141,7 @@ def process_inference_batch(**context):
             'video_id': job['video_id'],
             'mode': job['mode'],
             'sample_id': job['sample_id'],
-            'metadata': {'source': 'citus_recovery'},
+            'metadata': {'source': 'postgres_recovery'},
         } for job in jobs]
         if tasks:
             logger.warning("Recovering %s durable inference jobs for mode=%s", len(tasks), mode)

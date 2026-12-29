@@ -1,4 +1,4 @@
--- Durable mode-aware job metadata. Kafka transports work; Citus stores state.
+-- Durable mode-aware job metadata. Kafka transports work; PostgreSQL stores state.
 
 CREATE TABLE IF NOT EXISTS inference_jobs (
     video_id TEXT NOT NULL,
@@ -32,21 +32,3 @@ CREATE TABLE IF NOT EXISTS training_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_training_jobs_mode_status
     ON training_jobs(mode, status);
-
--- Safe for both fresh and existing Citus schemas.
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM citus_tables
-        WHERE table_name = 'public.inference_jobs'::regclass
-    ) THEN
-        PERFORM create_distributed_table('inference_jobs', 'video_id', colocate_with := 'videos_meta');
-    END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM citus_tables
-        WHERE table_name = 'public.training_jobs'::regclass
-    ) THEN
-        PERFORM create_reference_table('training_jobs');
-    END IF;
-END
-$$;

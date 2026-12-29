@@ -33,9 +33,9 @@ function TrainingPage() {
         result: trainResult,
         status: trainStatus,
         startTraining,
+        models,
         modelsLoading,
         loadData,
-        getModelsByPipeline,
         getFusionConfigByPipeline,
     } = useTrain();
 
@@ -43,6 +43,7 @@ function TrainingPage() {
     const [selectedCsv, setSelectedCsv] = useState('labels.csv');
     const [message, setMessage] = useState(null);
     const [selectedModelId, setSelectedModelId] = useState(null);
+    const [historyPipeline, setHistoryPipeline] = useState('all');
 
     // Handle ingest result
     useEffect(() => {
@@ -97,8 +98,12 @@ function TrainingPage() {
         await startTraining();
     }, [startTraining]);
 
-    // Get models for current pipeline
-    const currentModels = getModelsByPipeline(pipeline);
+    // History has its own filter; selecting a training head must not hide
+    // checkpoints from the other heads.
+    const encoderModels = models.filter((model) => model.mode === mode);
+    const currentModels = encoderModels.filter((model) => (
+        historyPipeline === 'all' || model.model_type === PIPELINES[historyPipeline]?.modelType
+    ));
     const currentFusionConfig = getFusionConfigByPipeline(pipeline);
 
     return (
@@ -294,16 +299,33 @@ function TrainingPage() {
             {/* Model History */}
             <div className="card models-card">
                 <div className="card-header">
-                    <h2 className="card-title">Model History ({pipelineConfig?.name || 'Selected Pipeline'})</h2>
+                    <h2 className="card-title">Model History ({getEncoderModeLabel(mode)})</h2>
                     <button className="btn btn-secondary" onClick={loadData} disabled={modelsLoading}>
                         {modelsLoading ? 'Loading...' : 'Refresh'}
                     </button>
                 </div>
 
                 <div className="card-body">
+                    <div className="history-filters">
+                        <label htmlFor="history-pipeline">Model:</label>
+                        <select
+                            id="history-pipeline"
+                            className="select"
+                            value={historyPipeline}
+                            onChange={(event) => setHistoryPipeline(event.target.value)}
+                        >
+                            <option value="all">Tất cả model ({encoderModels.length})</option>
+                            {Object.values(PIPELINES).map((option) => (
+                                <option key={option.id} value={option.id}>
+                                    {option.name} ({encoderModels.filter((model) => model.model_type === option.modelType).length})
+                                </option>
+                            ))}
+                        </select>
+                        <span>{currentModels.length} / {encoderModels.length} model</span>
+                    </div>
                     {currentModels.length === 0 ? (
                         <div className="empty-models">
-                            <p>Chưa có model nào được train cho pipeline này.</p>
+                            <p>Chưa có model nào khớp bộ lọc lịch sử.</p>
                         </div>
                     ) : (
                         <div className="models-table-wrapper">

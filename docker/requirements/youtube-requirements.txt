@@ -1,0 +1,2 @@
+# Updated separately from the large Torch/Whisper dependency layer.
+yt-dlp[default]==2026.12.12

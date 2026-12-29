@@ -1,4 +1,4 @@
-"""Live Citus smoke test for durable mode-aware job metadata."""
+"""Live PostgreSQL smoke test for durable mode-aware job metadata."""
 
 import sys
 import uuid
@@ -44,7 +44,7 @@ def main() -> None:
         db.execute("DELETE FROM inference_jobs WHERE video_id = %s", (video_id,))
         db.execute("DELETE FROM training_jobs WHERE job_id = %s", (job_id,))
 
-    print("Citus mode-aware job store smoke test passed")
+    print("PostgreSQL mode-aware job store smoke test passed")
 
 
 if __name__ == "__main__":

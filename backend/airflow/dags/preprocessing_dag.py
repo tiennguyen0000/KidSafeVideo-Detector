@@ -18,7 +18,7 @@ Training videos (with label):
 Inference videos (no label):
     - No augmentation (1 sample per video)
     - Saved to database with split='inference'
-    - Durable inference job stored in Citus and published to mode-specific Kafka
+    - Durable inference job stored in PostgreSQL and published to mode-specific Kafka
     - Triggers inference DAG
 
 Database-driven:

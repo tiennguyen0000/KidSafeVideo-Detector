@@ -7,7 +7,7 @@ grid on validation macro-F1, and reports the fixed-weight result on test.
 
 Example inside the Airflow container:
     python /opt/airflow/common/pipelines/evaluate_fusion_ensemble.py \
-        --model gated=2 --model image_only=13 --model text_only=14 --model average=15
+        --model gated=2 --model image_only=13 --model text_only=14
 """
 
 import argparse
@@ -52,7 +52,7 @@ def parse_model_specs(specs: List[str]) -> Dict[str, int]:
 
 def load_model(model_id: int, fallback_fusion_type: str, device: torch.device) -> VideoClassifierWithAttnPool:
     row = db.execute(
-        "select artifact_path from model_registry where id=%s",
+        "select artifact_path, training_config from model_registry where id=%s",
         (model_id,),
         fetch=True,
     )[0]
@@ -67,15 +67,16 @@ def load_model(model_id: int, fallback_fusion_type: str, device: torch.device) -
         if os.path.exists(tmp_path):
             os.unlink(tmp_path)
 
+    cfg = row.get("training_config") or {}
     fusion_type = state.get("fusion_type", fallback_fusion_type)
     model = VideoClassifierWithAttnPool(
-        DEFAULT_D_IMG,
-        DEFAULT_D_TXT,
-        DEFAULT_D_FUSED,
-        0.3,
-        4,
-        1,
-        False,
+        cfg.get("d_img", DEFAULT_D_IMG),
+        cfg.get("d_txt", DEFAULT_D_TXT),
+        cfg.get("d_fused", DEFAULT_D_FUSED),
+        0.0,
+        cfg.get("num_heads", 4),
+        cfg.get("num_layers", 1),
+        cfg.get("use_multihead_pool", False),
         fusion_type,
     ).to(device)
     model.img_attn_pool.load_state_dict(state["img_attn_pool"])
@@ -92,7 +93,7 @@ def predict_probs(
     device: torch.device,
     batch_size: int,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    dataset = PrecomputedDataset(cache_dir, samples, DEFAULT_D_IMG, DEFAULT_D_TXT)
+    dataset = PrecomputedDataset(cache_dir, samples, model.d_img, model.d_txt)
     loader = DataLoader(dataset, batch_size, shuffle=False, num_workers=0, collate_fn=collate_fn)
     probs: List[np.ndarray] = []
     labels: List[int] = []

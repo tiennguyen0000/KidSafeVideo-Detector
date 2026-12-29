@@ -171,6 +171,7 @@ def ingest_from_youtube_search(**context):
         videos=new_videos,
         db_client=db,
         storage_client=storage,
+        mode=mode,
     )
     results = {
         "total": results["total"],
@@ -193,7 +194,7 @@ def ingest_from_youtube_search(**context):
     context["ti"].xcom_push(key="mode", value=mode)
     
     # Store video URLs for preprocessing
-    ingested_urls = [v.get("videoUrl") for v in new_videos[:results.get("ingested", 0)]]
+    ingested_urls = download_results.get("ingested_video_urls", [])
     context["ti"].xcom_push(key="ingested_video_urls", value=ingested_urls)
     
     logger.info(f"YouTube ingestion completed: {results}")
